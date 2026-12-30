@@ -53,6 +53,15 @@ class QueryBuilderOperationExtension extends OperationExtension
         }
 
         $finder = new QueryBuilderUsageVisitor(null);
+
+        // index(UserQuery $query): the container runs its constructor.
+        foreach ($routeInfo->reflectionMethod()?->getParameters() ?? [] as $parameter) {
+            $type = $parameter->getType();
+            if ($type instanceof ReflectionNamedType && ! $type->isBuiltin()) {
+                $finder->followQueryBuilder($type->getName(), '__construct');
+            }
+        }
+
         $this->walk($finder, $methodNode, $this->nameResolverFor($routeInfo->reflectionMethod()?->getDeclaringClass()->getName()), $routeInfo->className(), $routeInfo->methodName());
 
         if (! $finder->found) {
@@ -251,7 +260,7 @@ class QueryBuilderOperationExtension extends OperationExtension
     }
 
     /**
-     * @param  array{name: string, kind: string, column?: string, description?: string, example?: mixed, format?: string}  $filter
+     * @param  array{name: string, kind: string, column?: string, default?: string, description?: string, example?: mixed, format?: string}  $filter
      * @param  array<string, array<int, scalar>>  $modelEnumCasts
      */
     protected function buildFilterParameter(array $filter, array $modelEnumCasts): Parameter
@@ -271,6 +280,10 @@ class QueryBuilderOperationExtension extends OperationExtension
 
         if ($filter['kind'] === 'trashed') {
             $type->enum(['with', 'only']);
+        }
+
+        if (isset($filter['default'])) {
+            $type->default($filter['default']);
         }
 
         $parameter = $this->queryParameter(

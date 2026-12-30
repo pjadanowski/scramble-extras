@@ -37,7 +37,9 @@ use ReflectionProperty;
 use ReflectionUnionType;
 use Spatie\LaravelData\Attributes\Computed;
 use Spatie\LaravelData\Attributes\DataCollectionOf;
+use Spatie\LaravelData\Attributes\FromRouteParameter;
 use Spatie\LaravelData\Attributes\Hidden;
+use Spatie\LaravelData\Attributes\InjectsPropertyValue;
 use Spatie\LaravelData\Attributes\Validation\Date;
 use Spatie\LaravelData\Attributes\Validation\DateFormat;
 use Spatie\LaravelData\Attributes\WithCast;
@@ -98,6 +100,8 @@ class LaravelDataReflector
     public function __construct(
         protected TypeTransformer $openApiTransformer,
         protected Components $components,
+        /** @var list<string>|null the parameters of the route the input is for, null when unknown */
+        protected ?array $routeParameters = null,
     ) {}
 
     public function buildSchema(string $dataClass, bool $input = false): OpenApiObjectType
@@ -246,6 +250,9 @@ class LaravelDataReflector
         }
         foreach ($attributes as $attribute) {
             foreach (Arr::flatten($attribute->getArguments()) as $argument) {
+                if ($argument instanceof \UnitEnum) { // #[In(Status::Active)]
+                    $argument = $argument::class;
+                }
                 if (is_string($argument) && (class_exists($argument) || enum_exists($argument))) {
                     $related[] = new ReflectionClass($argument);
                 }
@@ -397,6 +404,11 @@ class LaravelDataReflector
             return null;
         }
 
+        $injection = $input ? $this->injectionOf($property) : null;
+        if ($injection === true) {
+            return null;
+        }
+
         $reflectionType = $property->getType();
         $unionTypes = $reflectionType instanceof ReflectionUnionType
             ? $reflectionType->getTypes()
@@ -463,6 +475,8 @@ class LaravelDataReflector
             // (null for a nullable one, the default for a defaulted one).
             // Validation attributes like #[Sometimes] only affect input.
             $required = ! $isOptional && ! $isLazy;
+        } elseif ($injection === false) {
+            $required = false;
         } elseif ($analysis->forceRequired !== null) {
             $required = $analysis->forceRequired;
         } else {
@@ -544,6 +558,44 @@ class LaravelDataReflector
     protected function hasAttribute(ReflectionProperty $property, string $attributeClass): bool
     {
         return $property->getAttributes($attributeClass) !== [];
+    }
+
+    /**
+     * Whether laravel-data fills the property itself (#[FromRouteParameter],
+     * #[FromAuthenticatedUser], ...): true when that replaces whatever the
+     * client sends, false when a sent value wins, null when it doesn't.
+     *
+     * Only for the Data the request is turned into: the payload is validated
+     * before nested Data are created, so there the client has to send it.
+     */
+    protected function injectionOf(ReflectionProperty $property): ?bool
+    {
+        if (count(self::$inputStack) !== 1) {
+            return null;
+        }
+
+        foreach ($property->getAttributes() as $attribute) {
+            // FromRouteParameter is older than the interface.
+            if (! is_a($attribute->getName(), InjectsPropertyValue::class, true)
+                && ! is_a($attribute->getName(), FromRouteParameter::class, true)) {
+                continue;
+            }
+
+            $instance = $attribute->newInstance();
+
+            // Shared by routes with and without the parameter (update and
+            // store): without it, the value comes from the client.
+            if ($instance instanceof FromRouteParameter && $this->routeParameters !== null
+                && ! in_array($instance->routeParameter, $this->routeParameters, true)) {
+                return null;
+            }
+
+            return $instance instanceof InjectsPropertyValue
+                ? $instance->shouldBeReplacedWhenPresentInPayload()
+                : $instance->replaceWhenPresentInBody;
+        }
+
+        return null;
     }
 
     /**
@@ -677,10 +729,33 @@ class LaravelDataReflector
 
     protected function resolveDocType(TypeNode $docType): OpenApiType
     {
-        $scrambleType = PhpDocTypeHelper::toType($docType);
+        $scrambleType = $this->withoutMarkers(PhpDocTypeHelper::toType($docType));
+        if ($scrambleType === null) {
+            return new OpenApiUnknownType;
+        }
+
         $this->collectClasses($scrambleType);
 
         return $this->openApiTransformer->transform($this->bypassTransformCacheForInput($scrambleType));
+    }
+
+    /**
+     * Lazy and Optional in `Lazy|Collection<int, SongData>` say when the
+     * value is there, not what it is. Null when nothing else is left.
+     */
+    protected function withoutMarkers(ScrambleType $type): ?ScrambleType
+    {
+        $members = $type instanceof Union ? $type->types : [$type];
+
+        $values = array_values(array_filter($members, fn (ScrambleType $member) => ! $member instanceof ScrambleObjectType
+            || (! is_a($member->name, Lazy::class, true) && ! is_a($member->name, Optional::class, true))));
+
+        return match (true) {
+            count($values) === count($members) => $type,
+            $values === [] => null,
+            count($values) === 1 => $values[0],
+            default => new Union($values),
+        };
     }
 
     protected function resolveClassType(string $className): OpenApiType
@@ -734,12 +809,47 @@ class LaravelDataReflector
         return $file ? FileNameResolver::createForFile($file) : null;
     }
 
+    /**
+     * The property's own text, else what follows its `@var` type, else for a
+     * promoted property what follows the constructor's `@param`.
+     */
     protected function extractDescription(ReflectionProperty $property): string
     {
-        $doc = $property->getDocComment();
-        if (! $doc) {
-            return '';
+        $doc = (string) $property->getDocComment();
+        $descriptions = [];
+
+        if ($doc !== '') {
+            $descriptions[] = $this->leadingText($doc);
+
+            foreach (PhpDoc::parse($doc)->getVarTagValues() as $varTag) {
+                $descriptions[] = $varTag->description;
+            }
         }
+
+        $constructorDoc = $property->isPromoted()
+            ? (string) $property->getDeclaringClass()->getConstructor()?->getDocComment()
+            : '';
+
+        if ($constructorDoc !== '') {
+            foreach (PhpDoc::parse($constructorDoc)->getParamTagValues() as $paramTag) {
+                if ($paramTag->parameterName === '$'.$property->getName()) {
+                    $descriptions[] = $paramTag->description;
+                }
+            }
+        }
+
+        foreach ($descriptions as $description) {
+            $description = trim(preg_replace('/\s+/', ' ', $description) ?? '');
+            if ($description !== '') {
+                return $description;
+            }
+        }
+
+        return '';
+    }
+
+    protected function leadingText(string $doc): string
+    {
 
         // Only the free text before the tags: a multi-line tag (an array
         // shape, a long @example) continues on lines that don't start with `@`.
@@ -751,7 +861,7 @@ class LaravelDataReflector
             $text[] = trim((string) $child);
         }
 
-        return trim(preg_replace('/\s+/', ' ', implode(' ', $text)) ?? '');
+        return implode(' ', $text);
     }
 
     /**

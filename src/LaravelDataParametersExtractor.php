@@ -85,6 +85,7 @@ class LaravelDataParametersExtractor implements ParameterExtractor
         $reflector = new LaravelDataReflector(
             $this->openApiTransformer,
             $this->openApiTransformer->getComponents(),
+            $routeInfo->route->parameterNames(),
         );
 
         $schema = $reflector->buildSchema($dataClass, input: true);

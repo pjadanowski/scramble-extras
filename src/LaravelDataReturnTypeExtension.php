@@ -22,6 +22,7 @@ use Spatie\LaravelData\Contracts\BaseData;
 use Spatie\LaravelData\CursorPaginatedDataCollection;
 use Spatie\LaravelData\DataCollection;
 use Spatie\LaravelData\PaginatedDataCollection;
+use Spatie\LaravelData\Support\Creation\CreationContextFactory;
 
 /**
  * Tells Scramble's type inferencer that `Data::from(...)` returns the static
@@ -64,6 +65,7 @@ class LaravelDataReturnTypeExtension implements StaticMethodReturnTypeExtension
     {
         return match ($method) {
             'from' => new ObjectType($dataClass),
+            'factory' => new Generic(CreationContextFactory::class, [new ObjectType($dataClass)]),
             'collect' => self::collectReturnType($dataClass, $intoArg, $itemsArg),
             default => null,
         };

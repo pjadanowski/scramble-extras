@@ -6,6 +6,7 @@ use Dedoc\Scramble\Support\Generator\Components;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
 use PawelJadanowski\ScrambleExtras\LaravelDataReflector;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\BaseInheritedData;
+use PawelJadanowski\ScrambleExtras\Tests\Fixtures\EnumCaseData;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\HasNoteField;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\InheritedData;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\StatusEnum;
@@ -21,7 +22,7 @@ use ReflectionClass;
 class SchemaFingerprintTest extends TestCase
 {
     /**
-     * @return array<string, array{class-string}>
+     * @return array<string, array{0: class-string, 1?: class-string}>
      */
     public static function sources(): array
     {
@@ -30,12 +31,13 @@ class SchemaFingerprintTest extends TestCase
             'a parent class' => [BaseInheritedData::class],
             'a trait' => [HasNoteField::class],
             'a class named in an attribute' => [StatusEnum::class],
+            'an enum whose case is in an attribute' => [StatusEnum::class, EnumCaseData::class],
         ];
     }
 
     #[Test]
     #[DataProvider('sources')]
-    public function fingerprint_changes_when_a_source_file_changes(string $source): void
+    public function fingerprint_changes_when_a_source_file_changes(string $source, string $dataClass = InheritedData::class): void
     {
         $reflector = new class($this->createStub(TypeTransformer::class), new Components) extends LaravelDataReflector
         {
@@ -47,13 +49,13 @@ class SchemaFingerprintTest extends TestCase
 
         $file = (new ReflectionClass($source))->getFileName();
         $originalMtime = filemtime($file);
-        $before = $reflector->fingerprintOf(InheritedData::class);
+        $before = $reflector->fingerprintOf($dataClass);
 
         try {
             touch($file, $originalMtime + 60);
             clearstatcache(true, $file);
 
-            $this->assertNotSame($before, $reflector->fingerprintOf(InheritedData::class));
+            $this->assertNotSame($before, $reflector->fingerprintOf($dataClass));
         } finally {
             touch($file, $originalMtime);
             clearstatcache(true, $file);

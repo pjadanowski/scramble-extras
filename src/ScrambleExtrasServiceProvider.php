@@ -54,6 +54,7 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
             DataCollectionTypeToSchemaExtension::class,
             UploadedFileTypeToSchemaExtension::class,
             LaravelDataReturnTypeExtension::class,
+            LaravelDataFactoryMethodReturnTypeExtension::class,
             LaravelDataResponseMethodReturnTypeExtension::class,
         ];
 
