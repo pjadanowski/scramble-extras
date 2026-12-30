@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`Data` returned from a POST route is documented as `201`**, the status
+  laravel-data really answers with (it was `200`). A class that overrides
+  `calculateResponseStatus()` gets its own status; `->setStatusCode()` and
+  `#[Response(...)]` on the route still win.
+- **Response wrapping is documented**: `config('data.wrap')`,
+  `defaultWrap()`, `->wrap('key')` and `->withoutWrapping()`, including
+  collections nested in a `Data` object and the envelope key of paginated
+  collections.
+
 ### Added
+- **Query builder lists from class constants** (`self::FILTERS`,
+  `ListOptions::SORTS`, `Column::Name->value`), spreads inside arrays,
+  `array_merge()` and `$filters[] = ...`.
+- **Renamed query parameters**: `config('query-builder.parameters')` and
+  `config('json-api-paginate')` (names, default and maximum page size,
+  cursor pagination) are followed.
+- `defaultSorts()`, several default sorts, and `AllowedSort` default sorts
+  with a direction.
+- `only` / `except` of `#[Enum]` narrow the documented values.
+- `#[GreaterThan('field')]` and its siblings describe the field they compare
+  with.
 - **File uploads.** `UploadedFile` properties are binary fields (they were
   `type: object`), and a `Data` body containing one is
   `multipart/form-data` with bracket keys for nested values
@@ -31,6 +52,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [HishamM1/scramble-extras](https://github.com/HishamM1/scramble-extras).
 
 ### Fixed
+- **Generation crashed** on a `FieldReference` in `#[RequiredWith]` and the
+  other list attributes, and on `->allowedFilters(...)` used as a
+  first-class callable.
+- **`Data::collect(User::paginate())`** was documented as a plain array; it
+  is now the paginator it returns (also `simplePaginate()` and
+  `cursorPaginate()`), with its `page` / `cursor` parameter.
+- **Named attribute arguments** (`#[Min(value: 3)]`) were ignored.
+- **The order of validation attributes mattered**: `#[Max(10), IntegerType]`
+  after `#[GreaterThan(0)]` lost the bounds.
+- **`AllowedFilter::trashed()`** without a name was missing; it is now
+  `filter[trashed]` with `with` / `only`.
+- **Duplicate query parameters** when two branches allow the same filter,
+  and a leading `-` in the names of allowed sorts.
+- **Nested `Data` in a query string** was one object parameter PHP can't
+  parse; it is now `owner[name]`.
+- **`#[Date]` / `#[DateFormat]`** changed the date format of responses,
+  which only the transformer decides.
+- `@example` / `@default` values were cut at the first `*`, `true` became a
+  boolean on string properties, and JSON lists stayed text on arrays.
 - **Date formats from transformers and casts.** A `Carbon` property was
   always documented as `date-time`. It now follows the format laravel-data
   really uses: `#[WithTransformer(DateTimeInterfaceTransformer::class,

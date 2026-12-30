@@ -6,13 +6,15 @@ use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\BooleanType as OpenApiBooleanType;
 use Dedoc\Scramble\Support\Generator\Types\IntegerType as OpenApiIntegerType;
 use Dedoc\Scramble\Support\Generator\Types\NumberType as OpenApiNumberType;
+use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Illuminate\Support\Arr;
 use ReflectionAttribute;
-use ReflectionEnum;
+use ReflectionClass;
 use ReflectionProperty;
 use Spatie\LaravelData\Attributes\Validation as V;
+use Spatie\LaravelData\Support\Validation\References\FieldReference;
 
 /**
  * Translates every spatie/laravel-data validation attribute into one of:
@@ -29,12 +31,39 @@ use Spatie\LaravelData\Attributes\Validation as V;
  */
 class SchemaAttributeApplier
 {
-    public function analyze(ReflectionProperty $property, OpenApiType $type): AttributeAnalysis
+    /**
+     * Attributes that decide the type. They are applied first, because the
+     * others mean different things per type: like Laravel's rules, #[Min] is
+     * a length on a string and a value on a number, in whatever order the
+     * attributes are written.
+     */
+    private const TYPE_ATTRIBUTES = [
+        V\StringType::class,
+        V\IntegerType::class,
+        V\Numeric::class,
+        V\BooleanType::class,
+        V\ArrayType::class,
+        V\ListType::class,
+    ];
+
+    /**
+     * @param  list<class-string>  $except  attributes to leave out
+     */
+    public function analyze(ReflectionProperty $property, OpenApiType $type, array $except = []): AttributeAnalysis
     {
         $analysis = new AttributeAnalysis($type);
         $analysis->isFile = $this->isFileProperty($property);
 
-        foreach ($property->getAttributes() as $attribute) {
+        $attributes = array_filter(
+            $property->getAttributes(),
+            fn (ReflectionAttribute $attribute) => ! in_array($attribute->getName(), $except, true),
+        );
+
+        // Stable: attributes keep their order within both groups.
+        usort($attributes, fn (ReflectionAttribute $a, ReflectionAttribute $b) => in_array($b->getName(), self::TYPE_ATTRIBUTES, true)
+            <=> in_array($a->getName(), self::TYPE_ATTRIBUTES, true));
+
+        foreach ($attributes as $attribute) {
             $this->dispatch($attribute, $analysis);
         }
 
@@ -48,18 +77,52 @@ class SchemaAttributeApplier
             return;
         }
 
-        if (preg_match_all('/@example\s+([^\n*]+)/', $doc, $matches)) {
-            $examples = array_map(fn ($v) => $this->coerceScalar($type, trim($v)), $matches[1]);
-            if (count($examples) === 1) {
-                $type->example($examples[0]);
-            } elseif (count($examples) > 1) {
-                $type->examples($examples);
+        $examples = array_map(fn (string $value) => $this->coerceValue($type, $value), PhpDocTags::values($doc, 'example'));
+        if (count($examples) === 1) {
+            $type->example($examples[0]);
+        } elseif ($examples !== []) {
+            $type->examples($examples);
+        }
+
+        $default = PhpDocTags::first($doc, 'default');
+        if ($default !== null) {
+            $type->default($this->coerceValue($type, $default));
+        }
+    }
+
+    /**
+     * The attribute's arguments by position. Named arguments are put at the
+     * position of their constructor parameter; extra ones (collected by a
+     * variadic parameter) come last.
+     *
+     * @param  ReflectionAttribute<object>  $attribute
+     * @return array<int, mixed>
+     */
+    protected function arguments(ReflectionAttribute $attribute): array
+    {
+        $arguments = $attribute->getArguments();
+
+        if (array_is_list($arguments) || ! class_exists($attribute->getName())) {
+            return $arguments;
+        }
+
+        $parameters = (new ReflectionClass($attribute->getName()))->getConstructor()?->getParameters() ?? [];
+        foreach ($parameters as $position => $parameter) {
+            if (array_key_exists($parameter->getName(), $arguments)) {
+                $arguments[$position] = $arguments[$parameter->getName()];
+                unset($arguments[$parameter->getName()]);
             }
         }
 
-        if (preg_match('/@default\s+([^\n*]+)/', $doc, $m)) {
-            $type->default($this->coerceScalar($type, trim($m[1])));
+        $named = array_filter($arguments, 'is_string', ARRAY_FILTER_USE_KEY);
+        $positional = array_diff_key($arguments, $named);
+        ksort($positional);
+
+        foreach ($named as $value) {
+            $positional[] = $value;
         }
+
+        return $positional;
     }
 
     /**
@@ -68,127 +131,127 @@ class SchemaAttributeApplier
     protected function dispatch(ReflectionAttribute $attribute, AttributeAnalysis $a): void
     {
         $name = $attribute->getName();
-        $args = $attribute->getArguments();
+        $args = $this->arguments($attribute);
 
-        match (true) {
+        match ($name) {
             // --- Formats -----------------------------------------------------
-            $name === V\Email::class => $this->setFormat($a, 'email'),
-            $name === V\Url::class,
-            $name === V\ActiveUrl::class => $this->setFormat($a, 'uri'),
-            $name === V\Uuid::class => $this->setFormat($a, 'uuid'),
-            $name === V\Ulid::class => $this->setFormat($a, 'ulid'),
-            $name === V\IP::class => $this->setFormat($a, 'ip'),
-            $name === V\IPv4::class => $this->setFormat($a, 'ipv4'),
-            $name === V\IPv6::class => $this->setFormat($a, 'ipv6'),
-            $name === V\MacAddress::class => $this->setFormat($a, 'mac'),
-            $name === V\Json::class => $this->setFormat($a, 'json'),
-            $name === V\Date::class => $this->setFormat($a, 'date'),
-            $name === V\Timezone::class => $this->setFormat($a, 'timezone'),
-            $name === V\Password::class => $this->setFormat($a, 'password'),
-            $name === V\DateFormat::class => $this->applyDateFormat($a, $args),
+            V\Email::class => $this->setFormat($a, 'email'),
+            V\Url::class,
+            V\ActiveUrl::class => $this->setFormat($a, 'uri'),
+            V\Uuid::class => $this->setFormat($a, 'uuid'),
+            V\Ulid::class => $this->setFormat($a, 'ulid'),
+            V\IP::class => $this->setFormat($a, 'ip'),
+            V\IPv4::class => $this->setFormat($a, 'ipv4'),
+            V\IPv6::class => $this->setFormat($a, 'ipv6'),
+            V\MacAddress::class => $this->setFormat($a, 'mac'),
+            V\Json::class => $this->setFormat($a, 'json'),
+            V\Date::class => $this->setFormat($a, 'date'),
+            V\Timezone::class => $this->setFormat($a, 'timezone'),
+            V\Password::class => $this->setFormat($a, 'password'),
+            V\DateFormat::class => $this->applyDateFormat($a, $args),
 
             // --- Numeric / length bounds -------------------------------------
-            $name === V\Min::class => $this->applyMin($a, $args[0] ?? null),
-            $name === V\Max::class => $this->applyMax($a, $args[0] ?? null),
-            $name === V\Between::class => $this->applyBetween($a, $args),
-            $name === V\Size::class => $this->applySize($a, $args[0] ?? null),
-            $name === V\GreaterThan::class => $this->applyExclusiveBound($a, 'min', $args[0] ?? null),
-            $name === V\GreaterThanOrEqualTo::class => $this->applyMin($a, $this->fieldOrNumber($args[0] ?? null)),
-            $name === V\LessThan::class => $this->applyExclusiveBound($a, 'max', $args[0] ?? null),
-            $name === V\LessThanOrEqualTo::class => $this->applyMax($a, $this->fieldOrNumber($args[0] ?? null)),
-            $name === V\MultipleOf::class => $this->applyMultipleOf($a, $args[0] ?? null),
+            V\Min::class => $this->applyMin($a, $args[0] ?? null),
+            V\Max::class => $this->applyMax($a, $args[0] ?? null),
+            V\Between::class => $this->applyBetween($a, $args),
+            V\Size::class => $this->applySize($a, $args[0] ?? null),
+            V\GreaterThan::class => $this->applyComparison($a, 'min', $args[0] ?? null, exclusive: true),
+            V\GreaterThanOrEqualTo::class => $this->applyComparison($a, 'min', $args[0] ?? null, exclusive: false),
+            V\LessThan::class => $this->applyComparison($a, 'max', $args[0] ?? null, exclusive: true),
+            V\LessThanOrEqualTo::class => $this->applyComparison($a, 'max', $args[0] ?? null, exclusive: false),
+            V\MultipleOf::class => $this->applyMultipleOf($a, $args[0] ?? null),
 
             // --- Digits (numeric strings) ------------------------------------
-            $name === V\Digits::class => $this->applyDigits($a, $args[0] ?? null),
-            $name === V\DigitsBetween::class => $this->applyDigitsBetween($a, $args[0] ?? null, $args[1] ?? null),
-            $name === V\MinDigits::class => $this->applyMinDigits($a, $args[0] ?? null),
-            $name === V\MaxDigits::class => $this->applyMaxDigits($a, $args[0] ?? null),
+            V\Digits::class => $this->applyDigits($a, $args[0] ?? null),
+            V\DigitsBetween::class => $this->applyDigitsBetween($a, $args[0] ?? null, $args[1] ?? null),
+            V\MinDigits::class => $this->applyMinDigits($a, $args[0] ?? null),
+            V\MaxDigits::class => $this->applyMaxDigits($a, $args[0] ?? null),
 
             // --- Patterns ---------------------------------------------------
-            $name === V\Regex::class => $this->applyRegex($a, $args[0] ?? null),
-            $name === V\NotRegex::class => $a->addNote('Must not match pattern '.$this->stringify($args[0] ?? null)),
-            $name === V\Alpha::class => $this->applyPattern($a, '^[A-Za-z]+$'),
-            $name === V\AlphaDash::class => $this->applyPattern($a, '^[A-Za-z0-9_-]+$'),
-            $name === V\AlphaNumeric::class => $this->applyPattern($a, '^[A-Za-z0-9]+$'),
-            $name === V\Lowercase::class => $this->applyPattern($a, '^[^A-Z]*$'),
-            $name === V\Uppercase::class => $this->applyPattern($a, '^[^a-z]*$'),
-            $name === V\StartsWith::class => $this->applyPattern($a, '^('.$this->joinAlternatives(Arr::flatten($args)).')'),
-            $name === V\EndsWith::class => $this->applyPattern($a, '('.$this->joinAlternatives(Arr::flatten($args)).')$'),
-            $name === V\DoesntStartWith::class => $a->addNote('Must not start with: '.implode(', ', Arr::flatten($args))),
-            $name === V\DoesntEndWith::class => $a->addNote('Must not end with: '.implode(', ', Arr::flatten($args))),
+            V\Regex::class => $this->applyRegex($a, $args[0] ?? null),
+            V\NotRegex::class => $a->addNote('Must not match pattern '.$this->stringify($args[0] ?? null)),
+            V\Alpha::class => $this->applyPattern($a, '^[A-Za-z]+$'),
+            V\AlphaDash::class => $this->applyPattern($a, '^[A-Za-z0-9_-]+$'),
+            V\AlphaNumeric::class => $this->applyPattern($a, '^[A-Za-z0-9]+$'),
+            V\Lowercase::class => $this->applyPattern($a, '^[^A-Z]*$'),
+            V\Uppercase::class => $this->applyPattern($a, '^[^a-z]*$'),
+            V\StartsWith::class => $this->applyPattern($a, '^('.$this->joinAlternatives(Arr::flatten($args)).')'),
+            V\EndsWith::class => $this->applyPattern($a, '('.$this->joinAlternatives(Arr::flatten($args)).')$'),
+            V\DoesntStartWith::class => $a->addNote('Must not start with: '.$this->listOf($args)),
+            V\DoesntEndWith::class => $a->addNote('Must not end with: '.$this->listOf($args)),
 
             // --- Enums ------------------------------------------------------
-            $name === V\In::class => $this->applyEnum($a, $args),
-            $name === V\NotIn::class => $a->addNote('Must not be one of: '.implode(', ', $this->scalarize($args))),
-            $name === V\InArray::class => $a->addNote('Must exist in field '.$this->stringify($args[0] ?? null)),
-            $name === V\Enum::class => $this->applyEnumClass($a, $args[0] ?? null),
+            V\In::class => $this->applyEnum($a, $args),
+            V\NotIn::class => $a->addNote('Must not be one of: '.implode(', ', $this->scalarize($args))),
+            V\InArray::class => $a->addNote('Must exist in field '.$this->stringify($args[0] ?? null)),
+            V\Enum::class => $this->applyEnumClass($a, $args[0] ?? null, $args[2] ?? null, $args[3] ?? null),
 
             // --- Type reinforcement -----------------------------------------
-            $name === V\StringType::class => $this->ensureType($a, OpenApiStringType::class),
-            $name === V\IntegerType::class => $this->ensureType($a, OpenApiIntegerType::class),
-            $name === V\Numeric::class => $this->ensureType($a, OpenApiNumberType::class),
-            $name === V\BooleanType::class => $this->ensureType($a, OpenApiBooleanType::class),
-            $name === V\ArrayType::class,
-            $name === V\ListType::class => $this->ensureType($a, OpenApiArrayType::class),
+            V\StringType::class => $this->ensureType($a, OpenApiStringType::class),
+            V\IntegerType::class => $this->ensureType($a, OpenApiIntegerType::class),
+            V\Numeric::class => $this->ensureType($a, OpenApiNumberType::class),
+            V\BooleanType::class => $this->ensureType($a, OpenApiBooleanType::class),
+            V\ArrayType::class,
+            V\ListType::class => $this->ensureType($a, OpenApiArrayType::class),
 
             // --- Booleans / acceptance --------------------------------------
-            $name === V\Accepted::class => $this->applyAccepted($a, true),
-            $name === V\Declined::class => $this->applyAccepted($a, false),
-            $name === V\AcceptedIf::class => $a->addNote('Must be accepted when '.$this->stringify($args[0] ?? null).' = '.$this->stringify($args[1] ?? null)),
-            $name === V\DeclinedIf::class => $a->addNote('Must be declined when '.$this->stringify($args[0] ?? null).' = '.$this->stringify($args[1] ?? null)),
+            V\Accepted::class => $this->applyAccepted($a, true),
+            V\Declined::class => $this->applyAccepted($a, false),
+            V\AcceptedIf::class => $a->addNote('Must be accepted when '.$this->stringify($args[0] ?? null).' = '.$this->stringify($args[1] ?? null)),
+            V\DeclinedIf::class => $a->addNote('Must be declined when '.$this->stringify($args[0] ?? null).' = '.$this->stringify($args[1] ?? null)),
 
             // --- Files ------------------------------------------------------
-            $name === V\File::class => $this->applyContentMedia($a, 'application/octet-stream'),
-            $name === V\Image::class => $this->applyContentMedia($a, 'image/*'),
-            $name === V\Mimes::class => $a->addNote('Allowed file extensions: '.implode(', ', Arr::flatten($args))),
-            $name === V\MimeTypes::class => $a->addNote('Allowed mime types: '.implode(', ', Arr::flatten($args))),
-            $name === V\Dimensions::class => $a->addNote('Image dimension constraints apply.'),
+            V\File::class => $this->applyContentMedia($a, 'application/octet-stream'),
+            V\Image::class => $this->applyContentMedia($a, 'image/*'),
+            V\Mimes::class => $a->addNote('Allowed file extensions: '.$this->listOf($args)),
+            V\MimeTypes::class => $a->addNote('Allowed mime types: '.$this->listOf($args)),
+            V\Dimensions::class => $a->addNote('Image dimension constraints apply.'),
 
             // --- Required / presence ---------------------------------------
-            $name === V\Required::class => $a->forceRequired = true,
-            $name === V\Sometimes::class => $a->forceRequired = false,
-            $name === V\Filled::class => $a->addNote('Must not be empty when present.'),
-            $name === V\Present::class => $a->addNote('Must be present in the payload.'),
-            $name === V\RequiredIf::class => $a->addNote('Required when '.$this->stringify($args[0] ?? null).' = '.implode('|', $this->scalarize(array_slice($args, 1)))),
-            $name === V\RequiredUnless::class => $a->addNote('Required unless '.$this->stringify($args[0] ?? null).' = '.implode('|', $this->scalarize(array_slice($args, 1)))),
-            $name === V\RequiredWith::class => $a->addNote('Required with: '.implode(', ', Arr::flatten($args))),
-            $name === V\RequiredWithAll::class => $a->addNote('Required when all present: '.implode(', ', Arr::flatten($args))),
-            $name === V\RequiredWithout::class => $a->addNote('Required without: '.implode(', ', Arr::flatten($args))),
-            $name === V\RequiredWithoutAll::class => $a->addNote('Required when none present: '.implode(', ', Arr::flatten($args))),
-            $name === V\RequiredArrayKeys::class => $a->addNote('Must contain keys: '.implode(', ', Arr::flatten($args))),
+            V\Required::class => $a->forceRequired = true,
+            V\Sometimes::class => $a->forceRequired = false,
+            V\Filled::class => $a->addNote('Must not be empty when present.'),
+            V\Present::class => $a->addNote('Must be present in the payload.'),
+            V\RequiredIf::class => $a->addNote('Required when '.$this->stringify($args[0] ?? null).' = '.$this->listOf(array_slice($args, 1), '|')),
+            V\RequiredUnless::class => $a->addNote('Required unless '.$this->stringify($args[0] ?? null).' = '.$this->listOf(array_slice($args, 1), '|')),
+            V\RequiredWith::class => $a->addNote('Required with: '.$this->listOf($args)),
+            V\RequiredWithAll::class => $a->addNote('Required when all present: '.$this->listOf($args)),
+            V\RequiredWithout::class => $a->addNote('Required without: '.$this->listOf($args)),
+            V\RequiredWithoutAll::class => $a->addNote('Required when none present: '.$this->listOf($args)),
+            V\RequiredArrayKeys::class => $a->addNote('Must contain keys: '.$this->listOf($args)),
 
             // --- Prohibited / exclude --------------------------------------
-            $name === V\Prohibited::class => $a->addNote('Must not be present.'),
-            $name === V\ProhibitedIf::class => $a->addNote('Prohibited when '.$this->stringify($args[0] ?? null).' = '.implode('|', $this->scalarize(array_slice($args, 1)))),
-            $name === V\ProhibitedUnless::class => $a->addNote('Prohibited unless '.$this->stringify($args[0] ?? null).' = '.implode('|', $this->scalarize(array_slice($args, 1)))),
-            $name === V\Prohibits::class => $a->addNote('Prohibits: '.implode(', ', Arr::flatten($args))),
-            $name === V\Exclude::class => $a->addNote('Excluded from the payload.'),
-            $name === V\ExcludeIf::class,
-            $name === V\ExcludeUnless::class,
-            $name === V\ExcludeWith::class,
-            $name === V\ExcludeWithout::class => $a->addNote('Conditionally excluded.'),
+            V\Prohibited::class => $a->addNote('Must not be present.'),
+            V\ProhibitedIf::class => $a->addNote('Prohibited when '.$this->stringify($args[0] ?? null).' = '.$this->listOf(array_slice($args, 1), '|')),
+            V\ProhibitedUnless::class => $a->addNote('Prohibited unless '.$this->stringify($args[0] ?? null).' = '.$this->listOf(array_slice($args, 1), '|')),
+            V\Prohibits::class => $a->addNote('Prohibits: '.$this->listOf($args)),
+            V\Exclude::class => $a->addNote('Excluded from the payload.'),
+            V\ExcludeIf::class,
+            V\ExcludeUnless::class,
+            V\ExcludeWith::class,
+            V\ExcludeWithout::class => $a->addNote('Conditionally excluded.'),
 
             // --- Cross-field / DB ------------------------------------------
-            $name === V\Confirmed::class => $a->addNote('Must be confirmed by a matching `_confirmation` field.'),
-            $name === V\Same::class => $a->addNote('Must equal field '.$this->stringify($args[0] ?? null).'.'),
-            $name === V\Different::class => $a->addNote('Must differ from field '.$this->stringify($args[0] ?? null).'.'),
-            $name === V\CurrentPassword::class => $a->addNote('Must match the authenticated user\'s current password.'),
-            $name === V\Exists::class => $a->addNote('Must exist in `'.$this->stringify($args[0] ?? '').'`.'),
-            $name === V\Unique::class => $a->addNote('Must be unique in `'.$this->stringify($args[0] ?? '').'`.'),
+            V\Confirmed::class => $a->addNote('Must be confirmed by a matching `_confirmation` field.'),
+            V\Same::class => $a->addNote('Must equal field '.$this->stringify($args[0] ?? null).'.'),
+            V\Different::class => $a->addNote('Must differ from field '.$this->stringify($args[0] ?? null).'.'),
+            V\CurrentPassword::class => $a->addNote('Must match the authenticated user\'s current password.'),
+            V\Exists::class => $a->addNote('Must exist in `'.$this->stringify($args[0] ?? '').'`.'),
+            V\Unique::class => $a->addNote('Must be unique in `'.$this->stringify($args[0] ?? '').'`.'),
             // Not uniqueItems: on a non-wildcard property Laravel's `distinct`
             // doesn't enforce unique items, and it compares loosely.
-            $name === V\Distinct::class => $a->addNote('All array items must be distinct.'),
+            V\Distinct::class => $a->addNote('All array items must be distinct.'),
 
             // --- Dates ------------------------------------------------------
-            $name === V\After::class => $a->addNote('Must be after '.$this->stringify($args[0] ?? null).'.'),
-            $name === V\AfterOrEqual::class => $a->addNote('Must be on or after '.$this->stringify($args[0] ?? null).'.'),
-            $name === V\Before::class => $a->addNote('Must be before '.$this->stringify($args[0] ?? null).'.'),
-            $name === V\BeforeOrEqual::class => $a->addNote('Must be on or before '.$this->stringify($args[0] ?? null).'.'),
-            $name === V\DateEquals::class => $a->addNote('Must equal date '.$this->stringify($args[0] ?? null).'.'),
+            V\After::class => $a->addNote('Must be after '.$this->stringify($args[0] ?? null).'.'),
+            V\AfterOrEqual::class => $a->addNote('Must be on or after '.$this->stringify($args[0] ?? null).'.'),
+            V\Before::class => $a->addNote('Must be before '.$this->stringify($args[0] ?? null).'.'),
+            V\BeforeOrEqual::class => $a->addNote('Must be on or before '.$this->stringify($args[0] ?? null).'.'),
+            V\DateEquals::class => $a->addNote('Must equal date '.$this->stringify($args[0] ?? null).'.'),
 
             // --- Misc -------------------------------------------------------
-            $name === V\Nullable::class => $a->type->nullable(true),
-            $name === V\Bail::class => null, // validation flow only
+            V\Nullable::class => $a->type->nullable(true),
+            V\Bail::class => null, // validation flow only
             default => null,
         };
     }
@@ -260,25 +323,21 @@ class SchemaAttributeApplier
 
     protected function applyMin(AttributeAnalysis $a, mixed $value): void
     {
-        if (! is_numeric($value)) {
-            return;
-        }
-
-        $value = $value + 0;
-        $type = $a->type;
-
-        if ($a->isFile) {
-            $a->addNote("Minimum file size: {$value} kilobytes.");
-        } elseif ($type instanceof OpenApiArrayType) {
-            $type->setMin((int) $value);
-        } elseif ($type instanceof OpenApiStringType) {
-            $type->setMin((int) $value);
-        } elseif ($type instanceof OpenApiNumberType) {
-            $type->setMin($value);
-        }
+        $this->applyBound($a, 'min', $value);
     }
 
     protected function applyMax(AttributeAnalysis $a, mixed $value): void
+    {
+        $this->applyBound($a, 'max', $value);
+    }
+
+    /**
+     * Laravel's size rules count kilobytes of a file, items of an array and
+     * characters of a string, and compare the value of a number.
+     *
+     * @param  'min'|'max'  $bound
+     */
+    protected function applyBound(AttributeAnalysis $a, string $bound, mixed $value): void
     {
         if (! is_numeric($value)) {
             return;
@@ -288,13 +347,38 @@ class SchemaAttributeApplier
         $type = $a->type;
 
         if ($a->isFile) {
-            $a->addNote("Maximum file size: {$value} kilobytes.");
-        } elseif ($type instanceof OpenApiArrayType) {
-            $type->setMax((int) $value);
-        } elseif ($type instanceof OpenApiStringType) {
-            $type->setMax((int) $value);
-        } elseif ($type instanceof OpenApiNumberType) {
-            $type->setMax($value);
+            $a->addNote(($bound === 'min' ? 'Minimum' : 'Maximum')." file size: {$value} kilobytes.");
+
+            return;
+        }
+
+        if ($type instanceof OpenApiArrayType || $type instanceof OpenApiStringType) {
+            $value = (int) $value;
+        } elseif (! $type instanceof OpenApiNumberType) {
+            return;
+        }
+
+        $bound === 'min' ? $type->setMin($value) : $type->setMax($value);
+    }
+
+    /**
+     * #[GreaterThan] and its siblings compare with a number, which becomes a
+     * bound, or with another field, which is described in a note.
+     *
+     * @param  'min'|'max'  $bound
+     */
+    protected function applyComparison(AttributeAnalysis $a, string $bound, mixed $value, bool $exclusive): void
+    {
+        if (is_numeric($value)) {
+            $exclusive ? $this->applyExclusiveBound($a, $bound, $value) : $this->applyBound($a, $bound, $value);
+
+            return;
+        }
+
+        $field = $this->stringify($value);
+        if ($field !== '') {
+            $comparison = ($bound === 'min' ? 'greater' : 'less').' than'.($exclusive ? '' : ' or equal to');
+            $a->addNote("Must be {$comparison} field {$field}.");
         }
     }
 
@@ -318,7 +402,6 @@ class SchemaAttributeApplier
      */
     protected function applyExclusiveBound(AttributeAnalysis $a, string $bound, mixed $value): void
     {
-        $value = $this->fieldOrNumber($value);
         if (! is_numeric($value)) {
             return;
         }
@@ -479,28 +562,22 @@ class SchemaAttributeApplier
         }
     }
 
-    protected function applyEnumClass(AttributeAnalysis $a, mixed $enumClass): void
+    /**
+     * Only the cases the rule accepts: `only` and `except` narrow the enum.
+     */
+    protected function applyEnumClass(AttributeAnalysis $a, mixed $enumClass, mixed $only = null, mixed $except = null): void
     {
-        if (! is_string($enumClass) || ! enum_exists($enumClass)) {
+        if (! is_string($enumClass) || ! is_a($enumClass, \BackedEnum::class, true)) {
             return;
         }
 
-        try {
-            $reflection = new ReflectionEnum($enumClass);
-        } catch (\ReflectionException) {
-            return;
-        }
-
-        if (! $reflection->isBacked()) {
-            return;
-        }
-
-        $values = array_map(
-            fn (\BackedEnum $case) => $case->value,
+        $cases = array_filter(
             $enumClass::cases(),
+            fn (\BackedEnum $case) => (! is_array($only) || $only === [] || in_array($case, $only, true))
+                && (! is_array($except) || ! in_array($case, $except, true)),
         );
 
-        $a->type->enum($values);
+        $a->type->enum(array_values(array_map(fn (\BackedEnum $case) => $case->value, $cases)));
     }
 
     protected function applyPattern(AttributeAnalysis $a, mixed $pattern): void
@@ -628,13 +705,12 @@ class SchemaAttributeApplier
         return $out;
     }
 
-    protected function fieldOrNumber(mixed $value): mixed
+    /**
+     * @param  array<int, mixed>  $values
+     */
+    protected function listOf(array $values, string $separator = ', '): string
     {
-        if (is_numeric($value)) {
-            return $value;
-        }
-
-        return null;
+        return implode($separator, array_map($this->stringify(...), Arr::flatten($values)));
     }
 
     protected function stringify(mixed $value): string
@@ -645,8 +721,20 @@ class SchemaAttributeApplier
         if ($value instanceof \BackedEnum) {
             return (string) $value->value;
         }
+        if ($value instanceof \UnitEnum) {
+            return $value->name;
+        }
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
         if (is_scalar($value)) {
             return (string) $value;
+        }
+        if ($value instanceof FieldReference) {
+            return $value->name;
+        }
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format(\DateTimeInterface::ATOM);
         }
         if (is_object($value) && method_exists($value, '__toString')) {
             return (string) $value;
@@ -655,13 +743,22 @@ class SchemaAttributeApplier
         return '';
     }
 
-    protected function coerceScalar(OpenApiType $type, string $raw): mixed
+    /**
+     * A PHPDoc value as the property's type: `true` stays text on a string,
+     * and `["a"]` is a list on an array.
+     */
+    protected function coerceValue(OpenApiType $type, string $raw): mixed
     {
-        if ($this->isInteger($type) && is_numeric($raw)) {
-            return (int) $raw;
+        if ($type instanceof OpenApiStringType) {
+            return $raw;
         }
         if ($type instanceof OpenApiNumberType && is_numeric($raw)) {
-            return (float) $raw;
+            return $this->isInteger($type) ? (int) $raw : (float) $raw;
+        }
+        if ($type instanceof OpenApiArrayType || $type instanceof OpenApiObjectType) {
+            $decoded = json_decode($raw, true);
+
+            return is_array($decoded) ? $decoded : $raw;
         }
         if (in_array(strtolower($raw), ['true', 'false'], true)) {
             return strtolower($raw) === 'true';

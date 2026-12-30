@@ -74,6 +74,7 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
 
         Scramble::configure()->withOperationTransformers(function (OperationTransformers $transformers) {
             $transformers->prepend(LaravelDataValidationExceptionExtension::class);
+            $transformers->append(LaravelDataResponseStatusExtension::class);
             $transformers->append(RouteWhereInParameterExtension::class);
             $transformers->append(MethodAwareOperationIdExtension::class);
             $transformers->append(MultipartRequestBodyExtension::class);

@@ -92,16 +92,17 @@ class LaravelDataParametersExtractor implements ParameterExtractor
         $httpMethod = $this->httpMethod($routeInfo);
 
         // Without a request body, laravel-data fills the Data object from the
-        // query string, so each property is its own query parameter.
+        // query string, so each property is its own query parameter - with
+        // the bracket names PHP needs to parse nested values.
         if (in_array(strtolower($httpMethod), self::METHODS_WITHOUT_BODY, true)) {
             return new ParametersExtractionResult(
-                parameters: $this->queryParameters($schema),
+                parameters: $this->queryParameters($this->flattenToBracketNames($schema)),
                 schemaName: null,
             );
         }
 
         if ($this->containsFile($schema)) {
-            $schema = $this->flattenForMultipart($schema);
+            $schema = $this->flattenToBracketNames($schema);
         }
 
         $body = (new Parameter('*', 'body'))
@@ -144,13 +145,13 @@ class LaravelDataParametersExtractor implements ParameterExtractor
     }
 
     /**
-     * A multipart body carries flat form fields, so nested values take the
-     * bracket keys PHP parses back into arrays: `address[city]` for an
+     * A multipart body carries flat form fields and a query string flat
+     * parameters, so nested values take the bracket keys PHP parses back into arrays: `address[city]` for an
      * object's fields and `tags[]` for a list of scalars or files. A nested
      * field is required only when every object above it is. Lists of
      * objects keep their schema: their keys need an index.
      */
-    protected function flattenForMultipart(OpenApiObjectType $schema): OpenApiObjectType
+    protected function flattenToBracketNames(OpenApiObjectType $schema): OpenApiObjectType
     {
         $flat = new OpenApiObjectType;
         $required = [];
@@ -207,6 +208,11 @@ class LaravelDataParametersExtractor implements ParameterExtractor
             if ($type->description !== '') {
                 $parameter->description($type->description);
                 $type->setDescription('');
+            }
+
+            // The name is final: Scramble would add another [] to a list.
+            if (method_exists($parameter, 'setAttribute')) {
+                $parameter->setAttribute('isFlat', true);
             }
 
             $parameters[] = $parameter;

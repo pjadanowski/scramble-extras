@@ -10,13 +10,16 @@ use Dedoc\Scramble\Support\Generator\Parameter;
 use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Types\IntegerType as OpenApiIntegerType;
 use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
+use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\RouteInfo;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\NodeTraverser;
 use ReflectionClass;
-use ReflectionEnum;
 use ReflectionMethod;
+use ReflectionNamedType;
+use Spatie\QueryBuilder\AllowedInclude;
 use Throwable;
 
 /**
@@ -26,10 +29,13 @@ use Throwable;
  * Extracts:
  *  - allowedFilters (string literals + AllowedFilter::exact/partial/scope/...)
  *  - allowedSorts, allowedIncludes, allowedFields
- *  - defaultSort (-> sort param default)
- *  - jsonPaginate (-> page[number]/page[size])
+ *  - defaultSort(s) (-> sort param default)
+ *  - jsonPaginate (-> page[number]/page[size], or page[cursor]/page[size])
  *  - the model class from QueryBuilder::for(Model::class) (used to detect
  *    enum-cast columns and emit `enum` on exact filters).
+ *
+ * Parameters are named after config('query-builder.parameters') and
+ * config('json-api-paginate'), which can rename all of them.
  */
 class QueryBuilderOperationExtension extends OperationExtension
 {
@@ -47,7 +53,7 @@ class QueryBuilderOperationExtension extends OperationExtension
         }
 
         $finder = new QueryBuilderUsageVisitor(null);
-        $this->walk($finder, $methodNode, $this->makeNameResolver($routeInfo), $routeInfo->className(), $routeInfo->methodName());
+        $this->walk($finder, $methodNode, $this->nameResolverFor($routeInfo->reflectionMethod()?->getDeclaringClass()->getName()), $routeInfo->className(), $routeInfo->methodName());
 
         if (! $finder->found) {
             return;
@@ -135,18 +141,6 @@ class QueryBuilderOperationExtension extends OperationExtension
         return $file ? FileNameResolver::createForFile($file) : null;
     }
 
-    protected function makeNameResolver(RouteInfo $routeInfo): ?FileNameResolver
-    {
-        $reflection = $routeInfo->reflectionMethod();
-        if (! $reflection) {
-            return null;
-        }
-
-        $file = $reflection->getDeclaringClass()->getFileName();
-
-        return $file ? FileNameResolver::createForFile($file) : null;
-    }
-
     /**
      * @return Parameter[]
      */
@@ -160,52 +154,100 @@ class QueryBuilderOperationExtension extends OperationExtension
         }
 
         if ($finder->sorts !== []) {
-            $description = 'Sort the result. Prefix with `-` for descending order. Multiple values can be passed, separated via `,`. Allowed: `'
-                .implode('`, `', $finder->sorts).'`';
-
-            $sortType = new OpenApiStringType;
-            $param = (new Parameter('sort', 'query'))
-                ->description($description)
-                ->setSchema(Schema::fromType($sortType));
-
+            $sort = new OpenApiStringType;
             if ($finder->defaultSort !== null) {
-                $sortType->default($finder->defaultSort);
+                $sort->default($finder->defaultSort);
             }
 
-            $parameters[] = $param;
+            $parameters[] = $this->queryParameter(
+                $this->parameterName('sort'),
+                'Sort the result. Prefix with `-` for descending order. '.$this->listDescription($finder->sorts),
+                $sort,
+            );
         }
 
         $includes = $this->expandIncludes($finder->includeEntries);
         if ($includes !== []) {
-            $description = 'Include related resources. Multiple values can be passed, separated via `,`. Allowed: `'
-                .implode('`, `', $includes).'`';
-
-            $parameters[] = (new Parameter('include', 'query'))
-                ->description($description)
-                ->setSchema(Schema::fromType(new OpenApiStringType));
+            $parameters[] = $this->queryParameter(
+                $this->parameterName('include'),
+                'Include related resources. '.$this->listDescription($includes),
+            );
         }
 
-        $groupedFields = $this->groupFieldsByResource($finder->fields);
-        foreach ($groupedFields as $resource => $fields) {
-            $key = $resource === '_root' ? 'fields' : "fields[$resource]";
-            $description = 'Sparse fieldset. Comma separated. Allowed: `'.implode('`, `', $fields).'`';
-
-            $parameters[] = (new Parameter($key, 'query'))
-                ->description($description)
-                ->setSchema(Schema::fromType(new OpenApiStringType));
+        $fieldsName = $this->parameterName('fields');
+        foreach ($this->groupFieldsByResource($finder->fields) as $resource => $fields) {
+            $parameters[] = $this->queryParameter(
+                $resource === '_root' ? $fieldsName : "{$fieldsName}[{$resource}]",
+                'Sparse fieldset. Comma separated. '.$this->allowedDescription($fields),
+            );
         }
 
         if ($finder->jsonPaginate) {
-            $parameters[] = (new Parameter('page[number]', 'query'))
-                ->description('Page number (starts at 1).')
-                ->setSchema(Schema::fromType((new OpenApiIntegerType)->default(1)));
-
-            $parameters[] = (new Parameter('page[size]', 'query'))
-                ->description('Number of items per page.')
-                ->setSchema(Schema::fromType(new OpenApiIntegerType));
+            array_push($parameters, ...$this->jsonPaginateParameters());
         }
 
         return $parameters;
+    }
+
+    protected function queryParameter(string $name, string $description, ?OpenApiType $type = null): Parameter
+    {
+        return (new Parameter($name, 'query'))
+            ->description($description)
+            ->setSchema(Schema::fromType($type ?? new OpenApiStringType));
+    }
+
+    protected function parameterName(string $parameter): string
+    {
+        return config("query-builder.parameters.{$parameter}") ?? $parameter;
+    }
+
+    /**
+     * @param  array<int, string>  $values
+     */
+    protected function listDescription(array $values): string
+    {
+        return 'Multiple values can be passed, separated via `,`. '.$this->allowedDescription($values);
+    }
+
+    /**
+     * @param  array<int, string>  $values
+     */
+    protected function allowedDescription(array $values): string
+    {
+        return 'Allowed: `'.implode('`, `', $values).'`';
+    }
+
+    /**
+     * The parameters spatie/laravel-json-api-paginate reads, with its
+     * defaults for what isn't configured.
+     *
+     * @return Parameter[]
+     */
+    protected function jsonPaginateParameters(): array
+    {
+        $config = (array) config('json-api-paginate');
+        $page = $config['pagination_parameter'] ?? 'page';
+
+        $size = new OpenApiIntegerType;
+        if (isset($config['default_size'])) {
+            $size->default((int) $config['default_size']);
+        }
+        if (isset($config['max_results'])) {
+            $size->setMax((int) $config['max_results']);
+        }
+
+        $position = ($config['use_cursor_pagination'] ?? false)
+            ? $this->queryParameter($page.'['.($config['cursor_parameter'] ?? 'cursor').']', 'Cursor of the page to show.')
+            : $this->queryParameter(
+                $page.'['.($config['number_parameter'] ?? 'number').']',
+                'Page number (starts at 1).',
+                (new OpenApiIntegerType)->default(1),
+            );
+
+        return [
+            $position,
+            $this->queryParameter($page.'['.($config['size_parameter'] ?? 'size').']', 'Number of items per page.', $size),
+        ];
     }
 
     /**
@@ -227,11 +269,15 @@ class QueryBuilderOperationExtension extends OperationExtension
             $type->enum($modelEnumCasts[$column]);
         }
 
-        $description = $this->describeFilter($filter);
+        if ($filter['kind'] === 'trashed') {
+            $type->enum(['with', 'only']);
+        }
 
-        $parameter = (new Parameter("filter[{$filter['name']}]", 'query'))
-            ->description($description)
-            ->setSchema(Schema::fromType($type));
+        $parameter = $this->queryParameter(
+            $this->parameterName('filter')."[{$filter['name']}]",
+            $this->describeFilter($filter),
+            $type,
+        );
 
         if (isset($filter['example'])) {
             $parameter->example($filter['example']);
@@ -250,14 +296,16 @@ class QueryBuilderOperationExtension extends OperationExtension
         $kindNote = match ($filter['kind']) {
             'exact' => 'Exact match.',
             'partial' => 'Partial (LIKE %value%) match.',
-            'beginsWithStrict' => 'Begins-with match.',
-            'endsWithStrict' => 'Ends-with match.',
+            'beginsWith', 'beginsWithStrict' => 'Begins-with match.',
+            'endsWith', 'endsWithStrict' => 'Ends-with match.',
             'belongsTo' => 'Filters related belongsTo records.',
             'scope' => 'Applies a model scope.',
             'callback' => 'Applies a custom callback filter.',
             'trashed' => 'Filters soft-deleted records.',
             'operator' => 'Operator filter.',
             'custom' => 'Custom filter class.',
+            'groupOr' => 'Matches any of the grouped filters.',
+            'groupAnd' => 'Matches all of the grouped filters.',
             default => '',
         };
 
@@ -283,26 +331,16 @@ class QueryBuilderOperationExtension extends OperationExtension
             // Laravel 11+ declares casts in a casts() method, merged into
             // $casts by the model constructor - which isn't run here.
             if (method_exists($instance, 'casts')) {
-                $castsMethod = new \ReflectionMethod($instance, 'casts');
+                $castsMethod = new ReflectionMethod($instance, 'casts');
                 $casts = array_merge($casts, (array) $castsMethod->invoke($instance));
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return [];
         }
 
         $result = [];
         foreach ($casts as $column => $castTarget) {
-            if (! is_string($castTarget) || ! enum_exists($castTarget)) {
-                continue;
-            }
-
-            try {
-                $reflection = new ReflectionEnum($castTarget);
-            } catch (\ReflectionException) {
-                continue;
-            }
-
-            if (! $reflection->isBacked()) {
+            if (! is_string($castTarget) || ! is_a($castTarget, \BackedEnum::class, true)) {
                 continue;
             }
 
@@ -370,13 +408,13 @@ class QueryBuilderOperationExtension extends OperationExtension
      */
     protected function relationshipBuilderExpands(): bool
     {
-        if (! class_exists(\Spatie\QueryBuilder\AllowedInclude::class)) {
+        if (! class_exists(AllowedInclude::class)) {
             return false;
         }
 
-        $returnType = (new \ReflectionMethod(\Spatie\QueryBuilder\AllowedInclude::class, 'relationship'))->getReturnType();
+        $returnType = (new ReflectionMethod(AllowedInclude::class, 'relationship'))->getReturnType();
 
-        return $returnType instanceof \ReflectionNamedType && is_a($returnType->getName(), \Illuminate\Support\Collection::class, true);
+        return $returnType instanceof ReflectionNamedType && is_a($returnType->getName(), Collection::class, true);
     }
 
     /**

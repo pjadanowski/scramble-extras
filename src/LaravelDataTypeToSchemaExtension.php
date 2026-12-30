@@ -73,7 +73,7 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
         $schema = $this->openApiTransformer->transform($type);
 
         return Response::make(200)
-            ->setContent('application/json', Schema::fromType($schema))
+            ->setContent('application/json', Schema::fromType(ResponseWrapping::wrap(ResponseWrapping::keyFor($type), $schema)))
             ->setDescription('`'.($schema instanceof Reference ? $schema->getUniqueName() : class_basename($type->name)).'`');
     }
 

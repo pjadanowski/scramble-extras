@@ -3,6 +3,7 @@
 namespace PawelJadanowski\ScrambleExtras\Tests\Fixtures;
 
 use Carbon\Carbon;
+use Spatie\LaravelData\Attributes\Validation\Date;
 use Spatie\LaravelData\Attributes\Validation\DateFormat;
 use Spatie\LaravelData\Attributes\WithCast;
 use Spatie\LaravelData\Attributes\WithTransformer;
@@ -22,5 +23,9 @@ class DatesData extends Data
         #[DateFormat('Y-m-d\TH:i:sP')]
         #[WithCast(DateTimeInterfaceCast::class, format: 'Y-m-d')]
         public Carbon $validated,
+        #[Date]
+        public Carbon $anyDate,
+        #[DateFormat('d.m.Y')]
+        public Carbon $localInput,
     ) {}
 }

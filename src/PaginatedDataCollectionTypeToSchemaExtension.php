@@ -38,14 +38,16 @@ class PaginatedDataCollectionTypeToSchemaExtension extends TypeToSchemaExtension
 
     public function toSchema(Type $type): OpenApiType
     {
+        /** @var ScrambleObjectType $type */
         $itemSchema = $this->getItemSchema($type);
+        $wrapKey = ResponseWrapping::keyFor($type) ?? 'data';
 
         $object = new OpenApiObjectType;
         $object
-            ->addProperty('data', (new OpenApiArrayType)->setItems($itemSchema))
+            ->addProperty($wrapKey, (new OpenApiArrayType)->setItems($itemSchema))
             ->addProperty('links', $this->linksObject())
             ->addProperty('meta', $this->metaObject())
-            ->setRequired(['data', 'links', 'meta']);
+            ->setRequired([$wrapKey, 'links', 'meta']);
 
         return $object;
     }
