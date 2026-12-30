@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
 ### Changed
 - **`Data` returned from a POST route is documented as `201`**, the status
   laravel-data really answers with (it was `200`). A class that overrides
@@ -29,6 +31,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `only` / `except` of `#[Enum]` narrow the documented values.
 - `#[GreaterThan('field')]` and its siblings describe the field they compare
   with.
+
+### Fixed
+- **Generation crashed** on a `FieldReference` in `#[RequiredWith]` and the
+  other list attributes, and on `->allowedFilters(...)` used as a
+  first-class callable.
+- **`Data::collect(User::paginate())`** was documented as a plain array; it
+  is now the paginator it returns (also `simplePaginate()` and
+  `cursorPaginate()`), with its `page` / `cursor` parameter.
+- **Named attribute arguments** (`#[Min(value: 3)]`) were ignored.
+- **The order of validation attributes mattered**: `#[Max(10), IntegerType]`
+  after `#[GreaterThan(0)]` lost the bounds.
+- **`AllowedFilter::trashed()`** without a name was missing; it is now
+  `filter[trashed]` with `with` / `only`.
+- **Duplicate query parameters** when two branches allow the same filter,
+  and a leading `-` in the names of allowed sorts.
+- **Nested `Data` in a query string** was one object parameter PHP can't
+  parse; it is now `owner[name]`.
+- **`#[Date]` / `#[DateFormat]`** changed the date format of responses,
+  which only the transformer decides.
+- `@example` / `@default` values were cut at the first `*`, `true` became a
+  boolean on string properties, and JSON lists stayed text on arrays.
+
+## [0.6.0] - 2026-11-23
+
+### Added
 - **File uploads.** `UploadedFile` properties are binary fields (they were
   `type: object`), and a `Data` body containing one is
   `multipart/form-data` with bracket keys for nested values
@@ -52,25 +79,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [HishamM1/scramble-extras](https://github.com/HishamM1/scramble-extras).
 
 ### Fixed
-- **Generation crashed** on a `FieldReference` in `#[RequiredWith]` and the
-  other list attributes, and on `->allowedFilters(...)` used as a
-  first-class callable.
-- **`Data::collect(User::paginate())`** was documented as a plain array; it
-  is now the paginator it returns (also `simplePaginate()` and
-  `cursorPaginate()`), with its `page` / `cursor` parameter.
-- **Named attribute arguments** (`#[Min(value: 3)]`) were ignored.
-- **The order of validation attributes mattered**: `#[Max(10), IntegerType]`
-  after `#[GreaterThan(0)]` lost the bounds.
-- **`AllowedFilter::trashed()`** without a name was missing; it is now
-  `filter[trashed]` with `with` / `only`.
-- **Duplicate query parameters** when two branches allow the same filter,
-  and a leading `-` in the names of allowed sorts.
-- **Nested `Data` in a query string** was one object parameter PHP can't
-  parse; it is now `owner[name]`.
-- **`#[Date]` / `#[DateFormat]`** changed the date format of responses,
-  which only the transformer decides.
-- `@example` / `@default` values were cut at the first `*`, `true` became a
-  boolean on string properties, and JSON lists stayed text on arrays.
 - **Date formats from transformers and casts.** A `Carbon` property was
   always documented as `date-time`. It now follows the format laravel-data
   really uses: `#[WithTransformer(DateTimeInterfaceTransformer::class,
@@ -237,7 +245,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validation attributes, paginated/cursor/plain Data collections, Spatie Laravel
   Query Builder parameter extraction, and a persistent schema cache.
 
-[Unreleased]: https://github.com/pjadanowski/scramble-extras/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/pjadanowski/scramble-extras/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.2.0...v0.3.0
