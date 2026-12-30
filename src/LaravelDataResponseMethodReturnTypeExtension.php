@@ -52,6 +52,9 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
             ? ResponseWrapping::keyFor($instance)
             : null;
 
+        $instance = clone $instance;
+        $instance->setAttribute(LaravelDataPartialsParametersExtension::RESPONDED_ATTRIBUTE, true);
+
         return new Generic(JsonResponse::class, [
             $wrapKey === null ? $instance : new KeyedArrayType([new ArrayItemType_($wrapKey, $instance)]),
             $status,

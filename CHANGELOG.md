@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Default values** of `Data` properties (`public int $perPage = 15`, enum
+  cases and lists included) are the `default` of request fields and query
+  parameters. A `@default` tag still wins.
+- **`?include=`, `?exclude=`, `?only=` and `?except=`** are documented for
+  routes returning `Data` or its collections, with the values the class
+  allows in `allowedRequestIncludes()` and its siblings, nested ones
+  (`artist.songs`) included.
+
 ## [0.8.0] - 2026-12-30
 
 ### Changed

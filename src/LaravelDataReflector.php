@@ -485,6 +485,10 @@ class LaravelDataReflector
                 && ! $this->promotedHasDefault($property);
         }
 
+        if ($input && ! $required && $injection === null) {
+            $this->applyDefaultValue($property, $openApiType);
+        }
+
         return [
             'name' => $name,
             'type' => $openApiType,
@@ -631,6 +635,46 @@ class LaravelDataReflector
         $class = $args[0] ?? ($args['class'] ?? null);
 
         return is_string($class) && class_exists($class) ? $class : null;
+    }
+
+    /**
+     * What the property is when the client leaves it out. A `@default` tag
+     * says it better; null says nothing `nullable` doesn't.
+     */
+    protected function applyDefaultValue(ReflectionProperty $property, OpenApiType $type): void
+    {
+        if (PhpDocTags::first((string) $property->getDocComment(), 'default') !== null) {
+            return;
+        }
+
+        $definition = app(DataConfig::class)->getDataClass($property->class)->properties->get($property->getName());
+        $default = $definition?->hasDefaultValue ? $this->jsonValue($definition->defaultValue) : null;
+
+        // An empty PHP array would be a JSON list, not an object.
+        if ($default === null || ($default === [] && $type instanceof OpenApiObjectType)) {
+            return;
+        }
+
+        $type->default($default);
+    }
+
+    /**
+     * A default as the client would send it, or null when it has no such
+     * form (`new Carbon`, a Data object).
+     */
+    protected function jsonValue(mixed $value): mixed
+    {
+        if ($value instanceof \BackedEnum) {
+            return $value->value;
+        }
+
+        if (is_array($value)) {
+            $items = array_map($this->jsonValue(...), $value);
+
+            return in_array(null, $items, true) ? null : $items;
+        }
+
+        return is_scalar($value) ? $value : null;
     }
 
     protected function promotedHasDefault(ReflectionProperty $property): bool
