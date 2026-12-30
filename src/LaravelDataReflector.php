@@ -16,7 +16,18 @@ use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Generator\Types\UnknownType as OpenApiUnknownType;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
 use Dedoc\Scramble\Support\PhpDoc;
+use Dedoc\Scramble\Support\Type\ArrayItemType_;
+use Dedoc\Scramble\Support\Type\ArrayType;
+use Dedoc\Scramble\Support\Type\BooleanType;
+use Dedoc\Scramble\Support\Type\FloatType;
+use Dedoc\Scramble\Support\Type\Generic;
+use Dedoc\Scramble\Support\Type\IntegerType;
+use Dedoc\Scramble\Support\Type\KeyedArrayType;
+use Dedoc\Scramble\Support\Type\NullType;
 use Dedoc\Scramble\Support\Type\ObjectType as ScrambleObjectType;
+use Dedoc\Scramble\Support\Type\StringType;
+use Dedoc\Scramble\Support\Type\Type as ScrambleType;
+use Dedoc\Scramble\Support\Type\Union;
 use Illuminate\Support\Arr;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocTextNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
@@ -27,6 +38,7 @@ use ReflectionUnionType;
 use Spatie\LaravelData\Attributes\Computed;
 use Spatie\LaravelData\Attributes\DataCollectionOf;
 use Spatie\LaravelData\Attributes\Hidden;
+use Spatie\LaravelData\Attributes\Validation\Date;
 use Spatie\LaravelData\Attributes\Validation\DateFormat;
 use Spatie\LaravelData\Attributes\WithCast;
 use Spatie\LaravelData\Attributes\WithTransformer;
@@ -76,7 +88,7 @@ class LaravelDataReflector
      * already being built further up (a self-referencing Data would recurse
      * forever; it falls back to its output component).
      */
-    public static function shouldInlineAsInput(\Dedoc\Scramble\Support\Type\ObjectType $type): bool
+    public static function shouldInlineAsInput(ScrambleObjectType $type): bool
     {
         return self::$inputStack !== []
             && $type->getAttribute(self::INPUT_ATTRIBUTE) === true
@@ -158,13 +170,19 @@ class LaravelDataReflector
         $required = [];
 
         $mappedNames = $this->mappedNames($dataClass, $input);
+        $wrapKeys = $input ? [] : $this->collectionWrapKeys($dataClass);
 
         foreach ($reflection->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
             if ($property->isStatic()) {
                 continue;
             }
 
-            $info = $this->describeProperty($property, $input, $mappedNames[$property->getName()] ?? $property->getName());
+            $info = $this->describeProperty(
+                $property,
+                $input,
+                $mappedNames[$property->getName()] ?? $property->getName(),
+                $wrapKeys[$property->getName()] ?? null,
+            );
             if ($info === null) {
                 continue;
             }
@@ -201,7 +219,8 @@ class LaravelDataReflector
      * inlines enum values, `#[MapName(SomeMapper::class)]` decides names).
      * Any of those files changing - in either direction, so a deploy that
      * restores an older mtime counts too - invalidates the entry, as does a
-     * change of config('data.name_mapping_strategy') or config('data.date_format').
+     * change of config('data.name_mapping_strategy'), config('data.date_format')
+     * or config('data.wrap').
      */
     protected function fingerprint(string $class): string
     {
@@ -226,7 +245,7 @@ class LaravelDataReflector
             array_push($attributes, ...$property->getAttributes());
         }
         foreach ($attributes as $attribute) {
-            foreach (\Illuminate\Support\Arr::flatten($attribute->getArguments()) as $argument) {
+            foreach (Arr::flatten($attribute->getArguments()) as $argument) {
                 if (is_string($argument) && (class_exists($argument) || enum_exists($argument))) {
                     $related[] = new ReflectionClass($argument);
                 }
@@ -242,7 +261,7 @@ class LaravelDataReflector
 
         ksort($files);
 
-        return md5(serialize([$files, config('data.name_mapping_strategy'), config('data.date_format')]));
+        return md5(serialize([$files, config('data.name_mapping_strategy'), config('data.date_format'), config('data.wrap')]));
     }
 
     /**
@@ -313,25 +332,11 @@ class LaravelDataReflector
      * each other. While building an input schema, every object type is
      * tagged with an attribute, which makes the transformer skip its cache.
      */
-    protected function bypassTransformCacheForInput(\Dedoc\Scramble\Support\Type\Type $type): \Dedoc\Scramble\Support\Type\Type
+    protected function bypassTransformCacheForInput(ScrambleType $type): ScrambleType
     {
-        if (self::$inputStack === []) {
-            return $type;
-        }
-
-        if ($type instanceof ScrambleObjectType) {
-            $type->setAttribute(self::INPUT_ATTRIBUTE, true);
-
-            if ($type instanceof \Dedoc\Scramble\Support\Type\Generic) {
-                array_map($this->bypassTransformCacheForInput(...), $type->templateTypes);
-            }
-        } elseif ($type instanceof \Dedoc\Scramble\Support\Type\ArrayType) {
-            $this->bypassTransformCacheForInput($type->value);
-        } elseif ($type instanceof \Dedoc\Scramble\Support\Type\Union) {
-            array_map($this->bypassTransformCacheForInput(...), $type->types);
-        } elseif ($type instanceof \Dedoc\Scramble\Support\Type\KeyedArrayType) {
-            foreach ($type->items as $item) {
-                $this->bypassTransformCacheForInput($item->value);
+        if (self::$inputStack !== []) {
+            foreach ($this->objectTypesIn($type) as $objectType) {
+                $objectType->setAttribute(self::INPUT_ATTRIBUTE, true);
             }
         }
 
@@ -339,50 +344,47 @@ class LaravelDataReflector
     }
 
     /**
-     * Records the classes inside a PHPDoc type (`array<int, FooData>`,
+     * Records the classes inside a type (`array<int, FooData>`,
      * `Collection<int, StatusEnum>`, ...) as cache dependencies.
      */
-    protected function collectClasses(\Dedoc\Scramble\Support\Type\Type $type): void
+    protected function collectClasses(ScrambleType $type): void
+    {
+        foreach ($this->objectTypesIn($type) as $objectType) {
+            if (class_exists($objectType->name) || enum_exists($objectType->name)) {
+                $this->referencedClasses[] = $objectType->name;
+            }
+        }
+    }
+
+    /**
+     * Every object type in $type: itself, and those inside generics, arrays,
+     * array shapes and unions.
+     *
+     * @return iterable<ScrambleObjectType>
+     */
+    protected function objectTypesIn(ScrambleType $type): iterable
     {
         if ($type instanceof ScrambleObjectType) {
-            if (class_exists($type->name) || enum_exists($type->name)) {
-                $this->referencedClasses[] = $type->name;
-            }
-
-            if ($type instanceof \Dedoc\Scramble\Support\Type\Generic) {
-                foreach ($type->templateTypes as $t) {
-                    $this->collectClasses($t);
-                }
-            }
-
-            return;
+            yield $type;
         }
 
-        if ($type instanceof \Dedoc\Scramble\Support\Type\ArrayType) {
-            $this->collectClasses($type->value);
+        $inner = match (true) {
+            $type instanceof Generic => $type->templateTypes,
+            $type instanceof ArrayType => [$type->value],
+            $type instanceof Union => $type->types,
+            $type instanceof KeyedArrayType => array_map(fn (ArrayItemType_ $item) => $item->value, $type->items),
+            default => [],
+        };
 
-            return;
-        }
-
-        if ($type instanceof \Dedoc\Scramble\Support\Type\Union) {
-            foreach ($type->types as $t) {
-                $this->collectClasses($t);
-            }
-
-            return;
-        }
-
-        if ($type instanceof \Dedoc\Scramble\Support\Type\KeyedArrayType) {
-            foreach ($type->items as $item) {
-                $this->collectClasses($item->value);
-            }
+        foreach ($inner as $innerType) {
+            yield from $this->objectTypesIn($innerType);
         }
     }
 
     /**
      * @return array{name: string, type: OpenApiType, required: bool}|null
      */
-    protected function describeProperty(ReflectionProperty $property, bool $input, string $name): ?array
+    protected function describeProperty(ReflectionProperty $property, bool $input, string $name, ?string $wrapKey = null): ?array
     {
         $isHidden = $this->hasAttribute($property, Hidden::class);
         $isComputed = $this->hasAttribute($property, Computed::class);
@@ -421,7 +423,7 @@ class LaravelDataReflector
             $effectiveTypes[] = $t;
         }
 
-        $isNullable = $reflectionType && $reflectionType->allowsNull();
+        $isNullable = $reflectionType !== null && $reflectionType->allowsNull();
 
         $collectionOf = $this->extractDataCollectionOf($property);
         if ($collectionOf !== null) {
@@ -437,7 +439,9 @@ class LaravelDataReflector
         }
 
         $applier = new SchemaAttributeApplier;
-        $analysis = $applier->analyze($property, $openApiType);
+        // How a date is validated says nothing about how it is written.
+        $isWrittenDate = ! $input && $openApiType instanceof OpenApiStringType && $openApiType->format === 'date-time';
+        $analysis = $applier->analyze($property, $openApiType, except: $isWrittenDate ? [Date::class, DateFormat::class] : []);
         $openApiType = $analysis->type;
         $this->applyDateTransformFormat($property, $analysis, $applier, $input);
         $applier->applyExamplesFromPhpDoc($property, $openApiType);
@@ -448,6 +452,10 @@ class LaravelDataReflector
         );
         if ($description !== '') {
             $openApiType->setDescription($description);
+        }
+
+        if ($wrapKey !== null && $openApiType instanceof OpenApiArrayType) {
+            $openApiType = ResponseWrapping::wrap($wrapKey, $openApiType->nullable(false))->nullable($isNullable);
         }
 
         if (! $input) {
@@ -530,20 +538,34 @@ class LaravelDataReflector
      */
     protected function buildDescription(string $base, array $notes): string
     {
-        $parts = [];
-        if ($base !== '') {
-            $parts[] = $base;
-        }
-        foreach ($notes as $note) {
-            $parts[] = $note;
-        }
-
-        return trim(implode(' ', $parts));
+        return trim(implode(' ', [$base, ...$notes]));
     }
 
     protected function hasAttribute(ReflectionProperty $property, string $attributeClass): bool
     {
         return $property->getAttributes($attributeClass) !== [];
+    }
+
+    /**
+     * laravel-data wraps a collection of Data inside a response in
+     * config('data.wrap'), like a top-level one.
+     *
+     * @return array<string, string> property name => wrap key
+     */
+    protected function collectionWrapKeys(string $dataClass): array
+    {
+        $wrapKey = ResponseWrapping::globalKey();
+        $keys = [];
+
+        if ($wrapKey !== null) {
+            foreach (app(DataConfig::class)->getDataClass($dataClass)->properties as $property) {
+                if ($property->type->kind->isDataCollectable()) {
+                    $keys[$property->name] = $wrapKey;
+                }
+            }
+        }
+
+        return $keys;
     }
 
     protected function extractDataCollectionOf(ReflectionProperty $property): ?string
@@ -624,22 +646,18 @@ class LaravelDataReflector
 
         foreach ($types as $type) {
             $member = match ($type->getName()) {
-                'int' => new \Dedoc\Scramble\Support\Type\IntegerType,
-                'string' => new \Dedoc\Scramble\Support\Type\StringType,
-                'bool', 'true', 'false' => new \Dedoc\Scramble\Support\Type\BooleanType,
-                'float' => new \Dedoc\Scramble\Support\Type\FloatType,
-                'array' => new \Dedoc\Scramble\Support\Type\ArrayType,
+                'int' => new IntegerType,
+                'string' => new StringType,
+                'bool', 'true', 'false' => new BooleanType,
+                'float' => new FloatType,
+                'array' => new ArrayType,
                 // Kept as a member: Scramble's anyOf ignores nullable().
-                'null' => new \Dedoc\Scramble\Support\Type\NullType,
+                'null' => new NullType,
                 'mixed' => null,
                 default => class_exists($type->getName()) || enum_exists($type->getName())
                     ? new ScrambleObjectType($type->getName())
                     : null,
             };
-
-            if ($member instanceof ScrambleObjectType) {
-                $this->referencedClasses[] = $member->name;
-            }
 
             if ($member !== null) {
                 $members[] = $member;
@@ -650,7 +668,9 @@ class LaravelDataReflector
             return new OpenApiUnknownType;
         }
 
-        $union = count($members) === 1 ? $members[0] : new \Dedoc\Scramble\Support\Type\Union($members);
+        $union = count($members) === 1 ? $members[0] : new Union($members);
+
+        $this->collectClasses($union);
 
         return $this->openApiTransformer->transform($this->bypassTransformCacheForInput($union));
     }

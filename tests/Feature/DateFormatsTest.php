@@ -60,6 +60,19 @@ class DateFormatsTest extends TestCase
     }
 
     #[Test]
+    public function date_validation_attributes_do_not_change_the_output(): void
+    {
+        [$output, $input] = $this->outputAndInput();
+
+        foreach (['validated', 'anyDate', 'localInput'] as $property) {
+            $this->assertSame('date-time', $output[$property]['format'] ?? null, $property);
+            $this->assertArrayNotHasKey('description', $output[$property], $property);
+        }
+
+        $this->assertStringContainsString('`d.m.Y`', $input['localInput']['description']);
+    }
+
+    #[Test]
     public function the_configured_date_format_is_the_default(): void
     {
         config(['data.date_format' => 'Y-m-d']);

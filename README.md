@@ -1,6 +1,22 @@
 # scramble-extras
 
-[![tests](https://github.com/pjadanowski/scramble-extras/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/pjadanowski/scramble-extras/actions/workflows/tests.yml)
+[![Latest version](https://img.shields.io/packagist/v/pjadanowski/scramble-extras?style=flat-square&logo=packagist&logoColor=white&label=packagist)](https://packagist.org/packages/pjadanowski/scramble-extras)
+[![Tests](https://img.shields.io/github/actions/workflow/status/pjadanowski/scramble-extras/tests.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=tests)](https://github.com/pjadanowski/scramble-extras/actions/workflows/tests.yml)
+[![License](https://img.shields.io/packagist/l/pjadanowski/scramble-extras?style=flat-square)](LICENSE)
+
+[![Total downloads](https://img.shields.io/packagist/dt/pjadanowski/scramble-extras?style=flat-square&color=brightgreen&label=total%20downloads)](https://packagist.org/packages/pjadanowski/scramble-extras/stats)
+[![Monthly downloads](https://img.shields.io/packagist/dm/pjadanowski/scramble-extras?style=flat-square&color=brightgreen&label=monthly)](https://packagist.org/packages/pjadanowski/scramble-extras/stats)
+[![Daily downloads](https://img.shields.io/packagist/dd/pjadanowski/scramble-extras?style=flat-square&color=brightgreen&label=daily)](https://packagist.org/packages/pjadanowski/scramble-extras/stats)
+
+[![PHP version](https://img.shields.io/packagist/dependency-v/pjadanowski/scramble-extras/php?style=flat-square&logo=php&logoColor=white&label=php&color=777BB4)](composer.json)
+[![Laravel 12 and 13](https://img.shields.io/badge/laravel-12%20%7C%2013-FF2D20?style=flat-square&logo=laravel&logoColor=white)](https://laravel.com)
+[![Scramble version](https://img.shields.io/packagist/dependency-v/pjadanowski/scramble-extras/dedoc%2Fscramble?style=flat-square&label=scramble)](https://github.com/dedoc/scramble)
+[![Laravel Data version](https://img.shields.io/packagist/dependency-v/pjadanowski/scramble-extras/spatie%2Flaravel-data?style=flat-square&label=laravel-data)](https://github.com/spatie/laravel-data)
+[![OpenAPI 3.1](https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white)](https://spec.openapis.org/oas/v3.1.0)
+
+[![GitHub stars](https://img.shields.io/github/stars/pjadanowski/scramble-extras?style=flat-square&logo=github)](https://github.com/pjadanowski/scramble-extras/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/pjadanowski/scramble-extras/main?style=flat-square)](https://github.com/pjadanowski/scramble-extras/commits/main)
+[![Open issues](https://img.shields.io/github/issues/pjadanowski/scramble-extras?style=flat-square)](https://github.com/pjadanowski/scramble-extras/issues)
 
 A free, open Laravel package that adds full **Spatie ecosystem** support to [dedoc/scramble](https://github.com/dedoc/scramble) — covering everything `scramble-pro` does for the integrations most projects actually need.
 
@@ -8,8 +24,9 @@ A free, open Laravel package that adds full **Spatie ecosystem** support to [ded
 
 - **Spatie Laravel Data** — output and input (request body) schemas auto-generated from your `Data` classes. Honors `MapName`/`MapInputName`/`MapOutputName` and `data.name_mapping_strategy` (names come from laravel-data's own metadata), `Optional`, `Lazy`, `#[Computed]`, `#[Hidden]`, `#[DataCollectionOf]`, reads `@example`/`@default` from property phpdoc, and adds the constraints of a static `rules()` method to request schemas.
 - **All ~80 Spatie validation attributes → OpenAPI fields** — `#[Email]` → `format: email`, `#[Min(3)]` → `minLength` (`minItems` on arrays), `#[GreaterThan(0)]` → `exclusiveMinimum`, `#[In(...)]` / `#[Enum(SomeEnum::class)]` → `enum`, `#[Regex]` → `pattern`, `#[Image]` → `contentMediaType: image/*`, plus description notes for `#[Same]`, `#[Confirmed]`, `#[Exists]`, `#[RequiredIf]`, etc.
-- **`PaginatedDataCollection<T>`, `CursorPaginatedDataCollection<T>`, `DataCollection<T>`** — the response envelopes laravel-data actually returns (`data` + `links` + `meta`, for length-aware and cursor pagination) / plain array, plus the `page` / `cursor` query parameter they read.
-- **Spatie Laravel Query Builder** — `allowedFilters` / `allowedSorts` / `allowedIncludes` / `allowedFields` / `defaultSort` / `jsonPaginate()` parsed via AST — in the route method, the methods it calls and `QueryBuilder` subclasses it uses, with lists from local variables — including `AllowedFilter::*` / `AllowedSort::*` / `AllowedInclude::*` builders with chained modifiers and the implicit `{relation}Count` / `{relation}Exists` includes. `AllowedFilter::exact($column)` on an enum-cast Eloquent column (`$casts` or `casts()`) emits `enum: [...]` automatically.
+- **`PaginatedDataCollection<T>`, `CursorPaginatedDataCollection<T>`, `DataCollection<T>`** — the response envelopes laravel-data actually returns (`data` + `links` + `meta`, for length-aware and cursor pagination) / plain array, plus the `page` / `cursor` query parameter they read. `UserData::collect(User::paginate())` keeps Laravel's paginator envelope.
+- **The real response status and wrapping** — a `Data` object returned from a `POST` route is documented as `201` (or whatever `calculateResponseStatus()` says), and `data.wrap`, `defaultWrap()`, `->wrap()` and `->withoutWrapping()` are followed.
+- **Spatie Laravel Query Builder** — `allowedFilters` / `allowedSorts` / `allowedIncludes` / `allowedFields` / `defaultSort` / `jsonPaginate()` parsed via AST — in the route method, the methods it calls and `QueryBuilder` subclasses it uses, with lists from local variables, class constants, spreads and `array_merge()`, and parameter names from `config/query-builder.php` / `config/json-api-paginate.php` — including `AllowedFilter::*` / `AllowedSort::*` / `AllowedInclude::*` builders with chained modifiers and the implicit `{relation}Count` / `{relation}Exists` includes. `AllowedFilter::exact($column)` on an enum-cast Eloquent column (`$casts` or `casts()`) emits `enum: [...]` automatically.
 - **Persistent schema cache** — file-based, invalidated per class when its source (or a parent class, trait or attribute-referenced class) changes. `php artisan scramble-extras:cache:clear` to wipe.
 - **422 for `Data`-typed actions** — a controller action type-hinted with a `Data` class is validated the same way a `FormRequest` would be, so it now documents a `422` response the same way core Scramble already does for `FormRequest`.
 - **`whereIn` route constraints** — `Route::whereIn('kind', ['a', 'b'])` (including backed enum cases) documents the path parameter as `enum: [a, b]`, keeping its type and default.
@@ -100,7 +117,7 @@ A `Data` class is often used as both a response and a request body, and the two 
 
 A `Data` class with `UploadedFile` properties is documented as a `multipart/form-data` body: files are binary fields, and nested values use the bracket keys PHP parses back into arrays (`address[city]`, `tags[]`).
 
-On `GET`, `DELETE` and `HEAD` routes, where laravel-data reads the query string, a `Data` argument is documented as one query parameter per property.
+On `GET`, `DELETE` and `HEAD` routes, where laravel-data reads the query string, a `Data` argument is documented as one query parameter per property, with nested `Data` as `address[city]`.
 
 ## What's NOT covered (yet)
 

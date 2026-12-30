@@ -13,7 +13,7 @@ use Spatie\LaravelData\DataCollection;
 
 /**
  * Renders `Spatie\LaravelData\DataCollection<T>` (the non-paginated wrapper)
- * as a plain `array<T>` JSON response.
+ * as a plain `array<T>` JSON response, in the wrap key when there is one.
  */
 class DataCollectionTypeToSchemaExtension extends TypeToSchemaExtension
 {
@@ -33,7 +33,10 @@ class DataCollectionTypeToSchemaExtension extends TypeToSchemaExtension
 
     public function toResponse(Type $type): ?Response
     {
+        /** @var Generic $type */
+        $schema = ResponseWrapping::wrap(ResponseWrapping::keyFor($type), $this->toSchema($type));
+
         return Response::make(200)
-            ->setContent('application/json', Schema::fromType($this->toSchema($type)));
+            ->setContent('application/json', Schema::fromType($schema));
     }
 }

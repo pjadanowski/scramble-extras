@@ -14,12 +14,18 @@ use Dedoc\Scramble\Support\Type\Generic;
 use Dedoc\Scramble\Support\Type\ObjectType;
 use Dedoc\Scramble\Support\Type\Type;
 use Dedoc\Scramble\Support\Type\Union;
+use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Str;
+use Spatie\LaravelData\Contracts\BaseData;
+use Spatie\LaravelData\Contracts\BaseDataCollectable;
 use Spatie\LaravelData\CursorPaginatedDataCollection;
 use Spatie\LaravelData\PaginatedDataCollection;
 
 /**
- * A route returning a PaginatedDataCollection reads the page to show from
+ * A route returning a PaginatedDataCollection (or a Laravel paginator of
+ * Data) reads the page to show from
  * the `page` query parameter (Laravel's paginator default), and one
  * returning a CursorPaginatedDataCollection reads `cursor`. A parameter the
  * operation already has (#[QueryParameter], jsonPaginate()'s page[number])
@@ -41,48 +47,60 @@ class PaginationParametersOperationExtension extends OperationExtension
             return;
         }
 
-        if ($this->returns($returnType, PaginatedDataCollection::class)) {
+        if ($this->returns($returnType, [PaginatedDataCollection::class, Paginator::class])) {
             $this->addParameter($operation, 'page', (new OpenApiIntegerType)->setMin(1));
-        } elseif ($this->returns($returnType, CursorPaginatedDataCollection::class)) {
+        } elseif ($this->returns($returnType, [CursorPaginatedDataCollection::class, CursorPaginator::class])) {
             $this->addParameter($operation, 'cursor', new OpenApiStringType);
         }
     }
 
     /**
-     * Whether the route returns $class: directly, as one member of a union,
-     * or as the body of a JsonResponse (->toResponse($request)).
+     * Whether the route returns one of $classes: directly, as one member of
+     * a union, or as the body of a JsonResponse (->toResponse($request)).
+     *
+     * @param  list<class-string>  $classes
      */
-    protected function returns(Type $type, string $class): bool
+    protected function returns(Type $type, array $classes): bool
     {
         if ($type instanceof Union) {
-            foreach ($type->types as $member) {
-                if ($this->returns($member, $class)) {
-                    return true;
-                }
-            }
-
-            return false;
+            return array_filter($type->types, fn (Type $member) => $this->returns($member, $classes)) !== [];
         }
 
         if (! $type instanceof ObjectType) {
             return false;
         }
 
-        if ($type->isInstanceOf($class)) {
-            return true;
+        foreach ($classes as $class) {
+            if ($type->isInstanceOf($class)) {
+                return $type->isInstanceOf(BaseDataCollectable::class) || $this->holdsData($type);
+            }
         }
 
         return $type instanceof Generic
             && $type->isInstanceOf(JsonResponse::class)
             && isset($type->templateTypes[0])
-            && $this->returns($type->templateTypes[0], $class);
+            && $this->returns($type->templateTypes[0], $classes);
+    }
+
+    /**
+     * Laravel's own paginators are only handled when they hold Data
+     * (`UserData::collect(User::paginate())`); others aren't this package's.
+     */
+    protected function holdsData(Type $type): bool
+    {
+        $item = $type instanceof Generic && $type->templateTypes !== [] ? last($type->templateTypes) : null;
+
+        return $item instanceof ObjectType && $item->isInstanceOf(BaseData::class);
     }
 
     protected function addParameter(Operation $operation, string $name, OpenApiType $schema): void
     {
+        // jsonPaginate()'s page[number] is under a configurable name.
+        $jsonPaginate = config('json-api-paginate.pagination_parameter') ?? 'page';
+
         foreach ($operation->parameters as $existing) {
             if ($existing instanceof Parameter && $existing->in === 'query'
-                && ($existing->name === $name || str_starts_with($existing->name, $name.'['))) {
+                && ($existing->name === $name || Str::startsWith($existing->name, [$name.'[', $jsonPaginate.'[']))) {
                 return;
             }
         }

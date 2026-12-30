@@ -3,18 +3,24 @@
 namespace PawelJadanowski\ScrambleExtras;
 
 use Dedoc\Scramble\Infer\Services\FileNameResolver;
-use PhpParser\Node;
 use Illuminate\Database\Eloquent\Model;
+use PhpParser\Node;
+use PhpParser\Node\Arg;
+use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr\Array_;
+use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\Assign;
 use PhpParser\Node\Expr\ClassConstFetch;
+use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\New_;
+use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\NodeVisitorAbstract;
+use ReflectionClass;
 use Spatie\QueryBuilder\AllowedFilter;
 use Spatie\QueryBuilder\AllowedInclude;
 use Spatie\QueryBuilder\AllowedSort;
@@ -31,8 +37,10 @@ use Spatie\QueryBuilder\QueryBuilder;
  * One visitor can walk several methods (see QueryBuilderOperationExtension):
  * it collects the methods worth following next - `$this->x()` /
  * `self::x()` / `static::x()` calls and the code of QueryBuilder subclasses
- * the method instantiates - in $pendingMethods. Lists assigned to a local
- * variable (`$filters = [...]`) are resolved within the method.
+ * the method instantiates - in $pendingMethods.
+ *
+ * A list can be written inline, or come from a local variable (`$filters =
+ * [...]`, `$filters[] = ...`), a class constant, a spread or array_merge().
  */
 class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 {
@@ -75,7 +83,13 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     /** The class whose method is being walked. */
     protected ?string $currentClass = null;
 
-    /** @var array<string, Node\Expr> local variable => last assigned value */
+    /**
+     * Local variable => its last assigned value, and the variables as they
+     * were before that assignment (which is what the value refers to, so
+     * `$a = [...$a, 'x']` resolves instead of recursing).
+     *
+     * @var array<string, array{0: Node\Expr, 1: array<string, mixed>}>
+     */
     protected array $variables = [];
 
     public function __construct(protected ?FileNameResolver $nameResolver) {}
@@ -98,13 +112,13 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
     public function enterNode(Node $node)
     {
-        if ($node instanceof Assign && $node->var instanceof Variable && is_string($node->var->name)) {
-            $this->variables[$node->var->name] = $node->expr;
+        if ($node instanceof Assign) {
+            $this->rememberVariable($node);
         }
 
         if ($node instanceof StaticCall && $this->isQueryBuilderFor($node)) {
             $this->found = true;
-            $this->modelClass ??= $this->extractModelClass($node->args[0]->value ?? null);
+            $this->modelClass ??= $this->extractModelClass($this->argument($node, 0, 'subject'));
         }
 
         if ($node instanceof StaticCall || $node instanceof New_) {
@@ -127,19 +141,20 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
         switch ($methodName) {
             case 'allowedFilters':
-                $this->filters = array_merge($this->filters, $this->extractFilterEntries($node));
+                $this->addFilters($node);
                 break;
             case 'allowedSorts':
-                $this->sorts = array_merge($this->sorts, $this->extractBuilderNames($node, AllowedSort::class, 'AllowedSort'));
+                $this->addSorts($node);
                 break;
             case 'allowedIncludes':
-                $this->includes = array_merge($this->includes, $this->extractIncludes($node));
+                $this->addIncludes($node);
                 break;
             case 'allowedFields':
-                $this->fields = array_merge($this->fields, $this->extractStringList($node));
+                $this->addFields($node);
                 break;
             case 'defaultSort':
-                $this->defaultSort = $this->extractFirstString($node);
+            case 'defaultSorts':
+                $this->defaultSort = $this->defaultSortValue($node) ?? $this->defaultSort;
                 break;
             case 'jsonPaginate':
                 $this->jsonPaginate = true;
@@ -151,8 +166,7 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
     /**
      * `self::x()` / `static::x()` / `new static` continue in the current
-     * class; `new
-     * SomeQuery` / `SomeQuery::make()` on a QueryBuilder subclass mean that
+     * class; `new SomeQuery` / `SomeQuery::make()` on a QueryBuilder subclass mean that
      * subclass configures the query, so its constructor / that method are
      * walked. `parent::__construct(User::query())` in such a subclass names
      * the model.
@@ -180,7 +194,7 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         if ($keyword === 'parent') {
             if ($method === '__construct' && $this->currentClass !== null && is_a($this->currentClass, QueryBuilder::class, true)) {
                 $this->found = true;
-                $this->modelClass ??= $this->extractModelClass($node->args[0]->value ?? null);
+                $this->modelClass ??= $this->extractModelClass($this->argument($node, 0, 'subject'));
             }
 
             return;
@@ -204,162 +218,198 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         return $this->isClass($node->class, QueryBuilder::class, 'QueryBuilder');
     }
 
-    /**
-     * @return array<int, array{name: string, kind: string, description?: string, example?: mixed, format?: string}>
-     */
-    protected function extractFilterEntries(MethodCall $node): array
+    protected function addFilters(MethodCall $node): void
     {
-        $result = [];
+        foreach ($this->listItems($node) as [$expr, $host, $scope]) {
+            $entry = $this->buildFilterEntry($expr, $host, $scope);
 
-        foreach ($node->args as $arg) {
-            $expr = $this->resolveVariable($arg->value);
-
-            if ($expr instanceof Array_) {
-                foreach ($expr->items as $item) {
-                    if (! $item) {
-                        continue;
-                    }
-                    $entry = $this->buildFilterEntry($this->resolveVariable($item->value), $item);
-                    if ($entry !== null) {
-                        $result[] = $entry;
-                    }
-                }
-            } else {
-                $entry = $this->buildFilterEntry($expr, $arg);
-                if ($entry !== null) {
-                    $result[] = $entry;
-                }
+            // The same filter can be allowed twice (in two branches of an
+            // if), but a parameter can be documented only once.
+            if ($entry !== null && ! in_array($entry['name'], array_column($this->filters, 'name'), true)) {
+                $this->filters[] = $entry;
             }
         }
+    }
 
-        return $result;
+    protected function addSorts(MethodCall $node): void
+    {
+        foreach ($this->listItems($node) as [$expr, , $scope]) {
+            $name = $this->stringValue($expr, $scope)
+                ?? $this->builderCall($expr, AllowedSort::class, 'AllowedSort', $scope)['name'] ?? null;
+
+            if ($name !== null) {
+                // The query builder ignores a leading "-" here.
+                $this->sorts = $this->append($this->sorts, ltrim($name, '-'));
+            }
+        }
     }
 
     /**
-     * @return array{name: string, kind: string, description?: string, example?: mixed, format?: string}|null
+     * Each include is also recorded in $includeEntries with how it was
+     * declared.
      */
-    protected function buildFilterEntry(?Node $expr, Node $hostForDoc): ?array
+    protected function addIncludes(MethodCall $node): void
     {
-        if ($expr instanceof String_) {
-            return $this->withDocAttributes(['name' => $expr->value, 'kind' => 'partial'], $hostForDoc);
+        foreach ($this->listItems($node) as [$expr, , $scope]) {
+            $name = $this->stringValue($expr, $scope);
+            $kind = 'string';
+
+            if ($name === null) {
+                $builder = $this->builderCall($expr, AllowedInclude::class, 'AllowedInclude', $scope);
+                $name = $builder['name'] ?? null;
+                $kind = ($builder['method'] ?? null) === 'relationship' ? 'relationship' : 'builder';
+            }
+
+            if ($name !== null) {
+                $this->includes = $this->append($this->includes, $name);
+                $this->includeEntries[] = ['name' => $name, 'kind' => $kind];
+            }
+        }
+    }
+
+    protected function addFields(MethodCall $node): void
+    {
+        foreach ($this->listItems($node) as [$expr, , $scope]) {
+            $name = $this->stringValue($expr, $scope);
+
+            if ($name !== null) {
+                $this->fields = $this->append($this->fields, $name);
+            }
+        }
+    }
+
+    /**
+     * Every default sort, as the `sort` parameter would spell it: `-name,id`.
+     */
+    protected function defaultSortValue(MethodCall $node): ?string
+    {
+        $sorts = [];
+
+        foreach ($this->listItems($node) as [$expr, , $scope]) {
+            $name = $this->stringValue($expr, $scope);
+
+            if ($name === null) {
+                $name = $this->builderCall($expr, AllowedSort::class, 'AllowedSort', $scope)['name'] ?? null;
+
+                if ($name !== null && $this->sortsDescending($expr)) {
+                    $name = '-'.ltrim($name, '-');
+                }
+            }
+
+            if ($name !== null) {
+                $sorts[] = $name;
+            }
         }
 
-        // AllowedFilter::exact('x')->default(...)->ignore(...): the filter is
-        // defined by the static call at the root of the chain.
-        $expr = $this->chainRoot($expr);
+        return $sorts === [] ? null : implode(',', $sorts);
+    }
 
-        if ($expr instanceof StaticCall && $this->isClass($expr->class, AllowedFilter::class, 'AllowedFilter')) {
-            $kind = $expr->name instanceof Identifier ? $expr->name->name : null;
-            $name = $this->extractFirstString($expr);
+    /**
+     * Whether the chain has ->defaultDirection(SortDirection::Descending)
+     * (DESCENDING in query builder 6).
+     */
+    protected function sortsDescending(Node $expr): bool
+    {
+        for (; $expr instanceof MethodCall; $expr = $expr->var) {
+            $direction = $this->argument($expr, 0, 'defaultDirection');
 
-            if ($kind === null || $name === null) {
-                return null;
+            if ($expr->name instanceof Identifier && $expr->name->name === 'defaultDirection'
+                && $direction instanceof ClassConstFetch && $direction->name instanceof Identifier) {
+                return strtolower($direction->name->name) === 'descending';
             }
+        }
 
-            $entry = ['name' => $name, 'kind' => $kind];
+        return false;
+    }
 
-            // exact('name', 'internal_column'): the cast lives on the column.
-            $internalName = $expr->args[1]->value ?? null;
-            if ($internalName instanceof String_) {
-                $entry['column'] = $internalName->value;
+    /**
+     * @param  array<int, string>  $list
+     * @return array<int, string>
+     */
+    protected function append(array $list, string $value): array
+    {
+        return in_array($value, $list, true) ? $list : [...$list, $value];
+    }
+
+    /**
+     * @param  array<string, mixed>  $scope
+     * @return array{name: string, kind: string, column?: string, description?: string, example?: mixed, format?: string}|null
+     */
+    protected function buildFilterEntry(Node\Expr $expr, Node $hostForDoc, array $scope): ?array
+    {
+        $name = $this->stringValue($expr, $scope);
+        if ($name !== null) {
+            return $this->withDocAttributes(['name' => $name, 'kind' => 'partial'], $hostForDoc);
+        }
+
+        $builder = $this->builderCall($expr, AllowedFilter::class, 'AllowedFilter', $scope);
+        if ($builder === null) {
+            return null;
+        }
+
+        $entry = ['name' => $builder['name'], 'kind' => $builder['method']];
+
+        // exact('name', 'internal_column'): the cast lives on the column.
+        $column = $this->argument($builder['call'], 1, 'internalName');
+        $column = $column === null ? null : $this->stringValue($column, $scope);
+        if ($column !== null) {
+            $entry['column'] = $column;
+        }
+
+        return $this->withDocAttributes($entry, $hostForDoc);
+    }
+
+    /**
+     * The `AllowedX::method('name', ...)` call an expression starts with,
+     * whatever is chained on it (`->default(...)`, `->ignore(...)`).
+     *
+     * @param  array<string, mixed>  $scope
+     * @return array{call: StaticCall, method: string, name: string}|null
+     */
+    protected function builderCall(Node $expr, string $builderClass, string $shortName, array $scope): ?array
+    {
+        $call = $this->chainRoot($expr);
+
+        if (! $call instanceof StaticCall || ! $call->name instanceof Identifier || ! $this->isClass($call->class, $builderClass, $shortName)) {
+            return null;
+        }
+
+        $method = $call->name->name;
+        $argument = $this->argument($call, 0, 'name');
+
+        $name = $argument !== null
+            ? $this->stringValue($argument, $scope)
+            : ($method === 'trashed' ? 'trashed' : null); // the only builder with a default name
+
+        return $name === null ? null : ['call' => $call, 'method' => $method, 'name' => $name];
+    }
+
+    protected function argument(StaticCall|MethodCall|New_ $call, int $position, string $name): ?Node\Expr
+    {
+        foreach ($call->args as $index => $arg) {
+            // `foo(...)` has a placeholder instead of arguments.
+            if ($arg instanceof Arg && ($arg->name === null ? $index === $position : $arg->name->name === $name)) {
+                return $arg->value;
             }
-
-            return $this->withDocAttributes($entry, $hostForDoc);
         }
 
         return null;
     }
 
     /**
-     * Public names from a list of string literals and/or builder calls
-     * (`AllowedSort::field('name', 'column')->defaultDirection(...)`).
+     * The entries passed to a variadic-or-array method like
+     * allowedSorts('a', 'b') / allowedSorts(['a', 'b']), each with the node
+     * that carries its doc comment and the variables it can refer to.
      *
-     * @return array<int, string>
-     */
-    protected function extractBuilderNames(MethodCall $node, string $builderClass, string $shortName): array
-    {
-        $names = [];
-
-        foreach ($this->listItems($node) as $expr) {
-            if ($expr instanceof String_) {
-                $names[] = $expr->value;
-
-                continue;
-            }
-
-            $root = $this->chainRoot($expr);
-            if ($root instanceof StaticCall && $this->isClass($root->class, $builderClass, $shortName)) {
-                $name = $this->extractFirstString($root);
-                if ($name !== null) {
-                    $names[] = $name;
-                }
-            }
-        }
-
-        return $names;
-    }
-
-    /**
-     * Include names as declared; each is also recorded in $includeEntries
-     * with how it was declared.
-     *
-     * @return array<int, string>
-     */
-    protected function extractIncludes(MethodCall $node): array
-    {
-        $includes = [];
-
-        foreach ($this->listItems($node) as $expr) {
-            if ($expr instanceof String_) {
-                $includes[] = $expr->value;
-                $this->includeEntries[] = ['name' => $expr->value, 'kind' => 'string'];
-
-                continue;
-            }
-
-            $root = $this->chainRoot($expr);
-            if (! $root instanceof StaticCall || ! $this->isClass($root->class, AllowedInclude::class, 'AllowedInclude')) {
-                continue;
-            }
-
-            $name = $this->extractFirstString($root);
-            if ($name === null) {
-                continue;
-            }
-
-            $isRelationship = $root->name instanceof Identifier && $root->name->name === 'relationship';
-            $includes[] = $name;
-            $this->includeEntries[] = ['name' => $name, 'kind' => $isRelationship ? 'relationship' : 'builder'];
-        }
-
-        return $includes;
-    }
-
-    /**
-     * The expressions passed to a variadic-or-array method like
-     * allowedSorts('a', 'b') / allowedSorts(['a', 'b']).
-     *
-     * @return array<int, Node\Expr>
+     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
      */
     protected function listItems(MethodCall $node): array
     {
         $items = [];
 
         foreach ($node->args as $arg) {
-            if (! $arg instanceof Node\Arg) {
-                continue;
-            }
-
-            $value = $this->resolveVariable($arg->value);
-
-            if ($value instanceof Array_) {
-                foreach ($value->items as $item) {
-                    if ($item) {
-                        $items[] = $this->resolveVariable($item->value);
-                    }
-                }
-            } else {
-                $items[] = $value;
+            if ($arg instanceof Arg) {
+                array_push($items, ...$this->expand($arg->value, $arg, $this->variables));
             }
         }
 
@@ -367,15 +417,134 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * The value last assigned to a local variable earlier in the method.
+     * @param  array<string, mixed>  $scope
+     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
      */
-    protected function resolveVariable(Node $expr): Node
+    protected function expand(Node\Expr $expr, Node $host, array $scope): array
     {
-        if ($expr instanceof Variable && is_string($expr->name) && isset($this->variables[$expr->name])) {
-            return $this->variables[$expr->name];
+        [$expr, $scope] = $this->resolve($expr, $scope);
+        $items = [];
+
+        if ($expr instanceof Array_) {
+            foreach ($expr->items as $item) {
+                array_push($items, ...$this->expand($item->value, $item, $scope));
+            }
+
+            return $items;
         }
 
-        return $expr;
+        if ($expr instanceof FuncCall && $expr->name instanceof Node\Name && $expr->name->toLowerString() === 'array_merge') {
+            foreach ($expr->args as $arg) {
+                if ($arg instanceof Arg) {
+                    array_push($items, ...$this->expand($arg->value, $arg, $scope));
+                }
+            }
+
+            return $items;
+        }
+
+        return [[$expr, $host, $scope]];
+    }
+
+    protected function rememberVariable(Assign $node): void
+    {
+        $target = $node->var;
+        $value = $node->expr;
+
+        // $filters[] = 'x' adds to what the variable holds.
+        if ($target instanceof ArrayDimFetch && $target->dim === null) {
+            $target = $target->var;
+            $value = new Array_([new ArrayItem($target, unpack: true), new ArrayItem($value, null, false, $node->getAttributes())]);
+        }
+
+        if ($target instanceof Variable && is_string($target->name)) {
+            $this->variables[$target->name] = [$value, $this->variables];
+        }
+    }
+
+    /**
+     * Replaces a local variable or a class constant with its value.
+     *
+     * @param  array<string, mixed>  $scope
+     * @return array{0: Node\Expr, 1: array<string, mixed>}
+     */
+    protected function resolve(Node\Expr $expr, array $scope): array
+    {
+        while ($expr instanceof Variable && is_string($expr->name) && isset($scope[$expr->name])) {
+            [$expr, $scope] = $scope[$expr->name];
+        }
+
+        if ($expr instanceof ClassConstFetch) {
+            $value = $this->constantValue($expr);
+
+            if (is_string($value) || is_array($value)) {
+                return [$this->literal($value), []];
+            }
+        }
+
+        return [$expr, $scope];
+    }
+
+    /**
+     * @param  array<string, mixed>  $scope
+     */
+    protected function stringValue(Node\Expr $expr, array $scope): ?string
+    {
+        [$expr] = $this->resolve($expr, $scope);
+
+        if ($expr instanceof String_) {
+            return $expr->value;
+        }
+
+        // Column::Name->value
+        if ($expr instanceof PropertyFetch && $expr->var instanceof ClassConstFetch
+            && $expr->name instanceof Identifier && $expr->name->name === 'value') {
+            $case = $this->constantValue($expr->var);
+
+            return $case instanceof \BackedEnum ? (string) $case->value : null;
+        }
+
+        return null;
+    }
+
+    protected function constantValue(ClassConstFetch $node): mixed
+    {
+        if (! $node->class instanceof Node\Name || ! $node->name instanceof Identifier || $node->name->name === 'class') {
+            return null;
+        }
+
+        $class = in_array($node->class->toLowerString(), ['self', 'static'], true)
+            ? $this->currentClass
+            : $this->resolveClassName($node->class);
+
+        // A private constant is only visible on the class that declares it,
+        // which can be a parent of the class being walked.
+        for (; $class !== null && (class_exists($class) || interface_exists($class)); $class = get_parent_class($class) ?: null) {
+            $reflection = new ReflectionClass($class);
+
+            if ($reflection->hasConstant($node->name->name)) {
+                return $reflection->getConstant($node->name->name);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The strings of a constant's value as AST, so they are read like
+     * inline ones.
+     *
+     * @param  string|array<mixed>  $value
+     */
+    protected function literal(string|array $value): String_|Array_
+    {
+        if (is_string($value)) {
+            return new String_($value);
+        }
+
+        $strings = array_filter($value, fn (mixed $item) => is_string($item) || is_array($item));
+
+        return new Array_(array_map(fn (string|array $item) => new ArrayItem($this->literal($item)), array_values($strings)));
     }
 
     protected function chainRoot(?Node $expr): ?Node
@@ -405,11 +574,11 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         $doc = $host->getDocComment();
         if ($doc !== null) {
             $text = $doc->getText();
-            if (preg_match('/@example\s+([^\n*]+)/', $text, $m)) {
-                $entry['example'] = trim($m[1]);
-            }
-            if (preg_match('/@format\s+([^\n*]+)/', $text, $m)) {
-                $entry['format'] = trim($m[1]);
+            foreach (['example', 'format'] as $tag) {
+                $value = PhpDocTags::first($text, $tag);
+                if ($value !== null) {
+                    $entry[$tag] = $value;
+                }
             }
             $description = $this->cleanDocText($text);
             if ($description !== '') {
@@ -421,50 +590,13 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * @param  StaticCall|MethodCall  $call
-     */
-    protected function extractFirstString(Node $call): ?string
-    {
-        $arg = $call->args[0] ?? null;
-        if ($arg && $arg->value instanceof String_) {
-            return $arg->value->value;
-        }
-
-        return null;
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    protected function extractStringList(MethodCall $node): array
-    {
-        $result = [];
-
-        foreach ($node->args as $arg) {
-            $expr = $this->resolveVariable($arg->value);
-
-            if ($expr instanceof Array_) {
-                foreach ($expr->items as $item) {
-                    if ($item && $item->value instanceof String_) {
-                        $result[] = $item->value->value;
-                    }
-                }
-            } elseif ($expr instanceof String_) {
-                $result[] = $expr->value;
-            }
-        }
-
-        return $result;
-    }
-
-    /**
      * The model of `QueryBuilder::for(User::class)`, `for(User::query())`
      * or `for(User::where(...))`.
      */
     protected function extractModelClass(?Node $node): ?string
     {
         if ($node instanceof Variable) {
-            $node = $this->resolveVariable($node);
+            [$node] = $this->resolve($node, $this->variables);
         }
 
         $class = $this->extractClassConst($node);

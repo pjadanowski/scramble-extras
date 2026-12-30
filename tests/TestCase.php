@@ -2,6 +2,7 @@
 
 namespace PawelJadanowski\ScrambleExtras\Tests;
 
+use Dedoc\Scramble\Generator;
 use Dedoc\Scramble\Scramble;
 use Dedoc\Scramble\ScrambleServiceProvider;
 use PawelJadanowski\ScrambleExtras\ScrambleExtrasServiceProvider;
@@ -36,5 +37,18 @@ abstract class TestCase extends Orchestra
         // Keep schema generation deterministic across tests: never read a
         // schema cache file written by a previous run.
         $app['config']->set('scramble-extras.cache.enabled', false);
+    }
+
+    /**
+     * The document Scramble generates for the test's routes.
+     *
+     * @return array<string, mixed>
+     */
+    protected function openApi(): array
+    {
+        $result = app(Generator::class)();
+
+        // Older Scramble versions return the array itself.
+        return is_array($result) ? $result : $result->toArray();
     }
 }

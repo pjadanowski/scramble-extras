@@ -11,6 +11,7 @@ use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Type\Generic;
+use Dedoc\Scramble\Support\Type\ObjectType as ScrambleObjectType;
 use Dedoc\Scramble\Support\Type\Type;
 use Spatie\LaravelData\CursorPaginatedDataCollection;
 
@@ -33,7 +34,9 @@ class CursorPaginatedDataCollectionTypeToSchemaExtension extends TypeToSchemaExt
 
     public function toSchema(Type $type): OpenApiType
     {
+        /** @var ScrambleObjectType $type */
         $itemSchema = $this->getItemSchema($type);
+        $wrapKey = ResponseWrapping::keyFor($type) ?? 'data';
 
         $meta = new OpenApiObjectType;
         $metaProperties = [
@@ -51,10 +54,10 @@ class CursorPaginatedDataCollectionTypeToSchemaExtension extends TypeToSchemaExt
 
         $object = new OpenApiObjectType;
         $object
-            ->addProperty('data', (new OpenApiArrayType)->setItems($itemSchema))
+            ->addProperty($wrapKey, (new OpenApiArrayType)->setItems($itemSchema))
             ->addProperty('links', (new OpenApiArrayType)->setDescription('Always empty for cursor pagination.'))
             ->addProperty('meta', $meta)
-            ->setRequired(['data', 'links', 'meta']);
+            ->setRequired([$wrapKey, 'links', 'meta']);
 
         return $object;
     }
