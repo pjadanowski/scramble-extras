@@ -52,7 +52,7 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
     public ?string $defaultSort = null;
 
-    /** @var array<int, array{name: string, kind: string, column?: string, description?: string, example?: mixed, format?: string}> */
+    /** @var array<int, array{name: string, kind: string, column?: string, default?: string, description?: string, example?: mixed, format?: string}> */
     public array $filters = [];
 
     /** @var array<int, string> */
@@ -202,7 +202,17 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
         $class = $this->resolveClassName($node->class);
 
-        if ($method !== 'for' && $class !== QueryBuilder::class && class_exists($class) && is_subclass_of($class, QueryBuilder::class)) {
+        if ($method !== 'for') {
+            $this->followQueryBuilder($class, $method);
+        }
+    }
+
+    /**
+     * Walk $method next if $class is a QueryBuilder subclass.
+     */
+    public function followQueryBuilder(string $class, string $method): void
+    {
+        if (class_exists($class) && is_subclass_of($class, QueryBuilder::class)) {
             $this->found = true;
             $this->pendingMethods[] = [$class, $method];
         }
@@ -333,7 +343,7 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
     /**
      * @param  array<string, mixed>  $scope
-     * @return array{name: string, kind: string, column?: string, description?: string, example?: mixed, format?: string}|null
+     * @return array{name: string, kind: string, column?: string, default?: string, description?: string, example?: mixed, format?: string}|null
      */
     protected function buildFilterEntry(Node\Expr $expr, Node $hostForDoc, array $scope): ?array
     {
@@ -356,7 +366,55 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
             $entry['column'] = $column;
         }
 
+        $default = $this->filterDefault($expr, $scope);
+        if ($default !== null) {
+            $entry['default'] = $default;
+        }
+
         return $this->withDocAttributes($entry, $hostForDoc);
+    }
+
+    /**
+     * The value given to ->default() in the chain, as the query string would
+     * spell it.
+     *
+     * @param  array<string, mixed>  $scope
+     */
+    protected function filterDefault(Node\Expr $expr, array $scope): ?string
+    {
+        for (; $expr instanceof MethodCall; $expr = $expr->var) {
+            if (! $expr->name instanceof Identifier || $expr->name->name !== 'default') {
+                continue;
+            }
+
+            $value = $this->argument($expr, 0, 'value');
+            if ($value === null) {
+                return null;
+            }
+
+            [$value, $scope] = $this->resolve($value, $scope);
+
+            if ($value instanceof ClassConstFetch) {
+                $constant = $this->constantValue($value);
+                $constant = $constant instanceof \BackedEnum ? $constant->value : $constant;
+
+                return is_int($constant) || is_float($constant) ? (string) $constant : (is_string($constant) ? $constant : null);
+            }
+
+            if ($value instanceof Node\Expr\ConstFetch) {
+                $name = $value->name->toLowerString();
+
+                return in_array($name, ['true', 'false'], true) ? $name : null;
+            }
+
+            if ($value instanceof Node\Scalar\LNumber || $value instanceof Node\Scalar\DNumber) {
+                return (string) $value->value;
+            }
+
+            return $this->stringValue($value, $scope);
+        }
+
+        return null;
     }
 
     /**

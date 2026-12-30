@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Properties laravel-data fills itself are left out of the request**:
+  `#[FromRouteParameter]`, `#[FromAuthenticatedUser]`, `#[FromContainer]` and
+  their `...Property` variants were documented as required fields. With
+  `replaceWhenPresentInPayload: false` they are optional.
+- `#[Present]` marks the property as required, since its key has to be sent.
+
+### Added
+- **`QueryBuilder` subclasses injected into the action**
+  (`index(UserQuery $query)`) document their filters, sorts and includes.
+- `AllowedFilter::...->default(...)` becomes the parameter's `default`.
+- Descriptions from `@var string Text` and the constructor's
+  `@param string $name Text`.
+- `UserData::factory()->from(...)` / `->collect(...)` are documented as what
+  they return (they were a plain string).
+- `#[Password]` documents its minimum length and required characters, and
+  `#[GreaterThan]` / `#[LessThan]` bound the length of strings and arrays.
+
+### Fixed
+- **`/** @var Lazy|Collection<int, SongData> */`** (and `Optional|...`)
+  documented a meaningless `object` alternative next to the real type.
+- **`#[In]` on an array** put the values on the array itself, which no
+  request could satisfy; they are now on its items. Values also follow the
+  property's type (`#[In(1, 2)] string` is `"1"`, `"2"`).
+- **Patterns with needless escapes** (`\-`, `\@`, `\#`), which
+  `#[StartsWith('ORD-')]` produced as well, are rejected by JSON Schema
+  validators; they are now written without them.
+- **A second pattern attribute** silently replaced the first one; it is now
+  described in a note.
+- **`422` was missing** for actions that take a laravel-data `Dto`.
+- The schema cache didn't notice a changed enum used as `#[In(Status::A)]`.
+
 ## [0.7.0] - 2026-12-30
 
 ### Changed

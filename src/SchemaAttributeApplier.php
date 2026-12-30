@@ -147,7 +147,7 @@ class SchemaAttributeApplier
             V\Json::class => $this->setFormat($a, 'json'),
             V\Date::class => $this->setFormat($a, 'date'),
             V\Timezone::class => $this->setFormat($a, 'timezone'),
-            V\Password::class => $this->setFormat($a, 'password'),
+            V\Password::class => $this->applyPassword($a, $args),
             V\DateFormat::class => $this->applyDateFormat($a, $args),
 
             // --- Numeric / length bounds -------------------------------------
@@ -211,7 +211,7 @@ class SchemaAttributeApplier
             V\Required::class => $a->forceRequired = true,
             V\Sometimes::class => $a->forceRequired = false,
             V\Filled::class => $a->addNote('Must not be empty when present.'),
-            V\Present::class => $a->addNote('Must be present in the payload.'),
+            V\Present::class => $this->applyPresent($a),
             V\RequiredIf::class => $a->addNote('Required when '.$this->stringify($args[0] ?? null).' = '.$this->listOf(array_slice($args, 1), '|')),
             V\RequiredUnless::class => $a->addNote('Required unless '.$this->stringify($args[0] ?? null).' = '.$this->listOf(array_slice($args, 1), '|')),
             V\RequiredWith::class => $a->addNote('Required with: '.$this->listOf($args)),
@@ -263,6 +263,42 @@ class SchemaAttributeApplier
     protected function setFormat(AttributeAnalysis $a, string $format): void
     {
         $a->type->format($format);
+    }
+
+    /**
+     * The minimum length is 12 unless given. It is unknown when the rule comes
+     * from elsewhere (`default: true`, a `rule` object, a reference).
+     *
+     * @param  array<int, mixed>  $args
+     */
+    protected function applyPassword(AttributeAnalysis $a, array $args): void
+    {
+        $this->setFormat($a, 'password');
+
+        if (($args[7] ?? false) === false && ($args[8] ?? null) === null) {
+            $this->applyMin($a, $args[0] ?? 12);
+        }
+
+        $requirements = array_keys(array_filter([
+            'letters' => $args[1] ?? false,
+            'upper and lower case letters' => $args[2] ?? false,
+            'numbers' => $args[3] ?? false,
+            'symbols' => $args[4] ?? false,
+        ], fn (mixed $value) => $value === true));
+
+        if ($requirements !== []) {
+            $a->addNote('Must contain: '.implode(', ', $requirements).'.');
+        }
+    }
+
+    /**
+     * The key has to be sent, even when its value may be null. #[Sometimes]
+     * still wins, in whatever order the two are written.
+     */
+    protected function applyPresent(AttributeAnalysis $a): void
+    {
+        $a->forceRequired ??= true;
+        $a->addNote('Must be present in the payload.');
     }
 
     /**
@@ -407,6 +443,14 @@ class SchemaAttributeApplier
         }
 
         $type = $a->type;
+
+        // A length or an item count is whole: more than 3 is at least 4.
+        if (! $a->isFile && ($type instanceof OpenApiStringType || $type instanceof OpenApiArrayType)) {
+            $this->applyBound($a, $bound, $bound === 'min' ? floor($value + 0) + 1 : max(0, ceil($value + 0) - 1));
+
+            return;
+        }
+
         if (! ($type instanceof OpenApiNumberType)) {
             return;
         }
@@ -555,11 +599,29 @@ class SchemaAttributeApplier
      */
     protected function applyEnum(AttributeAnalysis $a, array $args): void
     {
-        $values = $this->scalarize(Arr::flatten($args));
+        // On an array, Laravel's `in` checks every item.
+        $type = $a->type instanceof OpenApiArrayType && $a->type->items instanceof OpenApiType
+            ? $a->type->items
+            : $a->type;
+
+        $values = array_map(fn (mixed $value) => $this->enumValue($type, $value), $this->scalarize($args));
 
         if ($values !== []) {
-            $a->type->enum(array_values(array_unique($values, SORT_REGULAR)));
+            $type->enum(array_values(array_unique($values, SORT_REGULAR)));
         }
+    }
+
+    /**
+     * Laravel's `in` compares loosely, but a JSON Schema enum doesn't: 1 is
+     * never valid for `type: string`.
+     */
+    protected function enumValue(OpenApiType $type, mixed $value): mixed
+    {
+        return match (true) {
+            $type instanceof OpenApiStringType && (is_int($value) || is_float($value)) => (string) $value,
+            $type instanceof OpenApiNumberType && is_string($value) && is_numeric($value) => $value + 0,
+            default => $value,
+        };
     }
 
     /**
@@ -588,6 +650,16 @@ class SchemaAttributeApplier
 
         $type = $a->type;
         if (! ($type instanceof OpenApiStringType)) {
+            return;
+        }
+
+        // A schema has one `pattern`: a second one goes into a note, so that
+        // neither is lost.
+        if ($type instanceof PatternedStringType && $type->pattern !== null) {
+            if ($type->pattern !== $pattern) {
+                $a->addNote("Must also match pattern `{$pattern}`.");
+            }
+
             return;
         }
 
@@ -671,7 +743,40 @@ class SchemaAttributeApplier
             return;
         }
 
-        $this->applyPattern($a, $pattern);
+        $this->applyPattern($a, $this->withoutNeedlessEscapes($pattern));
+    }
+
+    /**
+     * PCRE lets any punctuation be escaped (`\-`, `\@`). JSON Schema patterns
+     * are ECMAScript ones, where validators reject the escapes that mean
+     * nothing. `\-` means something only inside a character class.
+     */
+    protected function withoutNeedlessEscapes(string $pattern): string
+    {
+        $result = '';
+        $inClass = false;
+
+        for ($i = 0, $length = strlen($pattern); $i < $length; $i++) {
+            $char = $pattern[$i];
+
+            if ($char === '\\' && $i + 1 < $length) {
+                $next = $pattern[++$i];
+                $needless = str_contains('#@%&_=:;!<>,"\'~` ', $next) || ($next === '-' && ! $inClass);
+                $result .= $needless ? $next : $char.$next;
+
+                continue;
+            }
+
+            if ($char === '[') {
+                $inClass = true;
+            } elseif ($char === ']') {
+                $inClass = false;
+            }
+
+            $result .= $char;
+        }
+
+        return $result;
     }
 
     /**
@@ -680,7 +785,7 @@ class SchemaAttributeApplier
     protected function joinAlternatives(array $values): string
     {
         return implode('|', array_map(
-            fn ($v) => preg_quote((string) $v, '/'),
+            fn ($v) => $this->withoutNeedlessEscapes(preg_quote((string) $v)),
             array_filter($values, fn ($v) => is_scalar($v)),
         ));
     }

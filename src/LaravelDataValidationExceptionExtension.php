@@ -9,7 +9,8 @@ use Dedoc\Scramble\Support\Type\ObjectType;
 use Dedoc\Scramble\Support\Type\TemplateType;
 use Dedoc\Scramble\Support\Type\Type;
 use Illuminate\Validation\ValidationException;
-use Spatie\LaravelData\Data;
+use Spatie\LaravelData\Contracts\BaseData;
+use Spatie\LaravelData\Contracts\ValidateableData;
 
 /**
  * Mirrors Scramble core's ErrorResponsesExtension::attachCustomRequestExceptions()
@@ -18,7 +19,8 @@ use Spatie\LaravelData\Data;
  * Data-typed argument is resolved and validated the exact same way (Laravel's
  * validator, throwing Illuminate\Validation\ValidationException on failure),
  * but core has no knowledge of spatie/laravel-data, so a Data-typed action
- * never got the conventional 422 documented. This adds it.
+ * never got the conventional 422 documented. This adds it, for a Dto as well
+ * (but not for a Resource, which laravel-data doesn't validate).
  *
  * Registered with `prepend()`, not `append()` (see the service provider), so
  * it runs before core's ResponseExtension - the extension that actually turns
@@ -44,7 +46,8 @@ class LaravelDataValidationExceptionExtension extends OperationExtension
 
             return $resolved instanceof ObjectType
                 && class_exists($resolved->name)
-                && is_subclass_of($resolved->name, Data::class);
+                && is_a($resolved->name, BaseData::class, true)
+                && is_a($resolved->name, ValidateableData::class, true);
         });
 
         if (! $hasDataArgument) {
