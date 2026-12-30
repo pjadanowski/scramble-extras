@@ -94,6 +94,9 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
             // After the query builder, whose jsonPaginate() page[number]
             // takes precedence over a plain page parameter.
             $transformers->append(PaginationParametersOperationExtension::class);
+
+            // After the query builder too: both read `include`.
+            $transformers->append(LaravelDataPartialsParametersExtension::class);
         });
 
         // resolveOperationMethodsUsing() doesn't exist before dedoc/scramble
