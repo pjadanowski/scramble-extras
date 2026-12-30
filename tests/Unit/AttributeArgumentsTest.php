@@ -12,7 +12,10 @@ use PawelJadanowski\ScrambleExtras\Tests\Fixtures\AttributeArgumentsData;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use ReflectionParameter;
 use ReflectionProperty;
+use Spatie\LaravelData\Attributes\Validation\Enum;
 
 /**
  * Attributes are read from their raw arguments, so named arguments, field
@@ -41,6 +44,14 @@ class AttributeArgumentsTest extends TestCase
     #[Test]
     public function enum_only_and_except_narrow_the_values(): void
     {
+        $parameters = array_map(
+            fn (ReflectionParameter $parameter) => $parameter->getName(),
+            (new ReflectionMethod(Enum::class, '__construct'))->getParameters(),
+        );
+        if (! in_array('only', $parameters, true)) {
+            $this->markTestSkipped('This laravel-data version has no only/except on #[Enum].');
+        }
+
         $this->assertSame(['active'], $this->analyze('enumOnly', new StringType)->type->enum);
         $this->assertSame(['inactive', 'pending'], $this->analyze('enumExcept', new StringType)->type->enum);
     }
