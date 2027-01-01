@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
 ### Added
 - **Polymorphic `Data`** (an abstract class with `#[PropertyForMorph]` and
   `morph()`) is documented as any of its classes: with a discriminator in
@@ -54,7 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The large internal classes are split into smaller ones. Protected methods of
   `LaravelDataReflector`, `SchemaAttributeApplier`, `QueryBuilderUsageVisitor`
   and `QueryBuilderOperationExtension` moved, which matters only to code that
-  extends them.
+  extends them, and `SchemaAttributeApplier::applyExamplesFromPhpDoc()` is now
+  `PhpDocValues::apply()`.
 - PHPDoc comments are parsed once per schema instead of once per property.
 - `#[Alpha]`, `#[AlphaDash]` and `#[AlphaNumeric]` patterns accept letters of
   any alphabet (`\p{L}`), like Laravel's rules do. The documented pattern
@@ -403,7 +406,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validation attributes, paginated/cursor/plain Data collections, Spatie Laravel
   Query Builder parameter extraction, and a persistent schema cache.
 
-[Unreleased]: https://github.com/pjadanowski/scramble-extras/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/pjadanowski/scramble-extras/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/pjadanowski/scramble-extras/compare/v0.6.0...v0.7.0
