@@ -3,6 +3,7 @@
 namespace PawelJadanowski\ScrambleExtras;
 
 use Dedoc\Scramble\Support\Generator\Reference;
+use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 
@@ -28,6 +29,20 @@ class BracketNames
     }
 
     /**
+     * Whether it is an object, or a reference to anything but an enum.
+     */
+    private static function isObject(mixed $items): bool
+    {
+        if (! $items instanceof Reference) {
+            return $items instanceof OpenApiObjectType;
+        }
+
+        $schema = ($items->uri ?? null) === null ? $items->resolve() : null;
+
+        return ! $schema instanceof Schema || $schema->type->enum === [];
+    }
+
+    /**
      * A nested field is required only when every object above it is.
      */
     private static function flattenInto(OpenApiObjectType $flat, OpenApiObjectType $schema, string $prefix, bool $parentRequired): void
@@ -42,7 +57,7 @@ class BracketNames
                 continue;
             }
 
-            if ($type instanceof OpenApiArrayType && ! $type->items instanceof OpenApiObjectType && ! $type->items instanceof Reference) {
+            if ($type instanceof OpenApiArrayType && ! self::isObject($type->items)) {
                 $key .= '[]';
             }
 

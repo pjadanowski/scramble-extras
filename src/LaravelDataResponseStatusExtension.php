@@ -59,6 +59,7 @@ class LaravelDataResponseStatusExtension extends OperationExtension
     protected function statusOf(Type $type, string $method): ?int
     {
         $class = $type instanceof ObjectType && $type->isInstanceOf(ResponsableData::class)
+            && $type->getAttribute(LaravelDataResponseMethodReturnTypeExtension::ARRAY_ATTRIBUTE) === null
             ? $type->name
             : null;
 

@@ -90,7 +90,8 @@ class LaravelDataPartialsParametersExtension extends OperationExtension
                 : [];
         }
 
-        if (! $type->isInstanceOf(ResponsableData::class)) {
+        if (! $type->isInstanceOf(ResponsableData::class)
+            || $type->getAttribute(LaravelDataResponseMethodReturnTypeExtension::ARRAY_ATTRIBUTE) === true) {
             return [];
         }
 

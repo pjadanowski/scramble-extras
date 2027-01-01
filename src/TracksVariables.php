@@ -10,6 +10,7 @@ use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\AssignOp\Concat;
 use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\Variable;
@@ -19,6 +20,7 @@ use PhpParser\Node\Param;
 use PhpParser\Node\Stmt\Case_;
 use PhpParser\Node\Stmt\Else_;
 use PhpParser\Node\Stmt\ElseIf_;
+use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\Node\Stmt\If_;
 use PhpParser\Node\Stmt\Switch_;
 
@@ -55,10 +57,12 @@ trait TracksVariables
     {
         match (true) {
             $node instanceof Assign => $this->rememberVariable($node),
+            $node instanceof Concat && $node->var instanceof Variable && is_string($node->var->name) => $this->variables[$node->var->name] = [$node, $this->variables],
             $node instanceof FuncCall => $this->rememberPush($node),
             $node instanceof FunctionLike => $this->enterFunction($node),
             $node instanceof If_ => $this->branches[] = new Branches($this->variables, $node->stmts),
             $node instanceof Switch_ => $this->branches[] = new Branches($this->variables),
+            $node instanceof Foreach_ => $this->enterLoop($node),
             $node instanceof ElseIf_, $node instanceof Else_, $node instanceof Case_ => $this->enterBranch(),
             default => null,
         };
@@ -72,6 +76,7 @@ trait TracksVariables
             $node instanceof Case_ => end($this->branches)->endCase($node->stmts, $this->variables),
             $node instanceof If_ => $this->leaveBranches(isComplete: $node->else !== null),
             $node instanceof Switch_ => $this->leaveBranches(isComplete: $this->hasDefault($node)),
+            $node instanceof Foreach_ => array_pop($this->loops),
             default => null,
         };
 
@@ -217,7 +222,7 @@ trait TracksVariables
         // $filters[] = 'x' adds to what the variable holds.
         if ($target instanceof ArrayDimFetch && $target->dim === null) {
             $target = $target->var;
-            $value = new Array_([new ArrayItem($target, unpack: true), new ArrayItem($value, null, false, $node->getAttributes())]);
+            $value = new Array_([new ArrayItem($target, unpack: true), new ArrayItem($this->inEveryRound($value), null, false, $node->getAttributes())]);
         }
 
         if ($target instanceof Variable && is_string($target->name)) {
@@ -236,7 +241,7 @@ trait TracksVariables
         if ($node->name instanceof Name && $node->name->toLowerString() === 'array_push'
             && $target instanceof Variable && is_string($target->name)) {
             $this->variables[$target->name] = [
-                new Array_(array_map(fn (Arg $arg) => new ArrayItem($arg->value, null, false, $arg->getAttributes()), array_values($arguments))),
+                new Array_(array_map(fn (Arg $arg) => new ArrayItem($this->inEveryRound($arg->value), null, false, $arg->getAttributes()), array_values($arguments))),
                 $this->variables,
             ];
         }

@@ -5,25 +5,17 @@ namespace PawelJadanowski\ScrambleExtras;
 use Dedoc\Scramble\Infer\Services\FileNameResolver;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
-use PhpParser\Node\ArrayItem;
-use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\FuncCall;
-use PhpParser\Node\Expr\Match_;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\StaticPropertyFetch;
-use PhpParser\Node\Expr\Ternary;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
-use PhpParser\Node\MatchArm;
 use PhpParser\Node\Scalar\String_;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\CloningVisitor;
 use PhpParser\NodeVisitorAbstract;
-use ReflectionMethod;
 
 /**
  * Follows the variables of a method body while it is walked, so that an
@@ -33,23 +25,12 @@ use ReflectionMethod;
  */
 abstract class LocalValuesVisitor extends NodeVisitorAbstract
 {
+    use ExpandsLists;
+    use TracksLoops;
     use TracksVariables;
 
     /** The class whose method is being walked. */
     protected ?string $currentClass = null;
-
-    /**
-     * How deep methods returning lists are read from each other.
-     */
-    private const MAX_CALL_DEPTH = 5;
-
-    /**
-     * The methods whose returned values are being read, outermost first. One
-     * that calls itself isn't read again.
-     *
-     * @var list<string>
-     */
-    protected array $callStack = [];
 
     public function __construct(protected ?FileNameResolver $nameResolver) {}
 
@@ -67,11 +48,12 @@ abstract class LocalValuesVisitor extends NodeVisitorAbstract
         $this->variables = [];
         $this->branches = [];
         $this->outerVariables = [];
+        $this->loops = [];
 
         return null;
     }
 
-    protected function argument(StaticCall|MethodCall|New_ $call, int $position, string $name): ?Node\Expr
+    protected function argument(StaticCall|MethodCall|New_|FuncCall $call, int $position, string $name): ?Node\Expr
     {
         foreach ($call->args as $index => $arg) {
             // `foo(...)` has a placeholder instead of arguments.
@@ -81,138 +63,6 @@ abstract class LocalValuesVisitor extends NodeVisitorAbstract
         }
 
         return null;
-    }
-
-    /**
-     * The entries of a list, or the expression itself when it isn't one.
-     *
-     * @param  array<string, mixed>  $scope
-     * @param  bool  $branches  whether the entries of every branch of a condition are wanted
-     * @param  bool  $calls  whether methods are read for what they return
-     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
-     */
-    protected function expand(Node\Expr $expr, Node $host, array $scope, bool $branches = true, bool $calls = true): array
-    {
-        [$expr, $scope] = $this->resolve($expr, $scope);
-
-        $parts = $this->listParts($expr, $scope)
-            ?? ($branches ? $this->branchParts($expr, $host, $scope) : null);
-
-        if ($parts === null && $calls && ($expr instanceof MethodCall || $expr instanceof StaticCall)) {
-            return $this->expandCall($expr, $scope, $branches) ?? [[$expr, $host, $scope]];
-        }
-
-        return $parts === null ? [[$expr, $host, $scope]] : $this->expandAll($parts, $branches, $calls);
-    }
-
-    /**
-     * @param  list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>  $parts
-     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
-     */
-    protected function expandAll(array $parts, bool $branches, bool $calls): array
-    {
-        $items = [];
-        foreach ($parts as [$expr, $host, $scope]) {
-            array_push($items, ...$this->expand($expr, $host, $scope, $branches, $calls));
-        }
-
-        return $items;
-    }
-
-    /**
-     * What `[...]` or array_merge() puts together.
-     *
-     * @param  array<string, mixed>  $scope
-     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>|null
-     */
-    protected function listParts(Node\Expr $expr, array $scope): ?array
-    {
-        $parts = match (true) {
-            $expr instanceof Array_ => $expr->items,
-            $expr instanceof FuncCall && $expr->name instanceof Node\Name && $expr->name->toLowerString() === 'array_merge' => array_filter($expr->args, fn (Node $arg) => $arg instanceof Arg),
-            default => null,
-        };
-
-        return $parts === null ? null : array_map(fn (ArrayItem|Arg $part) => [$part->value, $part, $scope], array_values($parts));
-    }
-
-    /**
-     * The branches of `?:` and `match`, and what an `if` left in a variable.
-     *
-     * @param  array<string, mixed>  $scope
-     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>|null
-     */
-    protected function branchParts(Node\Expr $expr, Node $host, array $scope): ?array
-    {
-        return match (true) {
-            $expr instanceof AlternativeValues => $expr->items,
-            $expr instanceof Ternary => [[$expr->if ?? $expr->cond, $host, $scope], [$expr->else, $host, $scope]],
-            $expr instanceof Match_ => array_map(fn (MatchArm $arm) => [$arm->body, $host, $scope], array_values($expr->arms)),
-            default => null,
-        };
-    }
-
-    /**
-     * The entries of what `$this->filters()`, `self::filters()` or
-     * `User::filters()` returns; null when that can't be read.
-     *
-     * @param  array<string, mixed>  $scope
-     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>|null
-     */
-    protected function expandCall(MethodCall|StaticCall $call, array $scope, bool $branches): ?array
-    {
-        $key = $this->callKey($call);
-
-        if ($key === null || in_array($key, $this->callStack, true) || count($this->callStack) >= self::MAX_CALL_DEPTH) {
-            return null;
-        }
-
-        [$class, $method] = explode('::', $key);
-        $returned = method_exists($class, $method) ? $this->returnedValues($class, new ReflectionMethod($class, $method), $call, $scope) : [];
-
-        if ($returned === [] || (! $branches && count($returned) > 1)) {
-            return null;
-        }
-
-        $this->callStack[] = $key;
-        $items = $this->expandAll($returned, $branches, calls: true);
-        array_pop($this->callStack);
-
-        return $items;
-    }
-
-    /**
-     * One value per return statement.
-     *
-     * @param  array<string, mixed>  $scope
-     * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
-     */
-    protected function returnedValues(string $class, ReflectionMethod $method, MethodCall|StaticCall $call, array $scope): array
-    {
-        $declaring = $method->getDeclaringClass()->getName();
-        $stmts = ClassMembers::statements($declaring, $method->getName());
-
-        if ($stmts === null) {
-            return [];
-        }
-
-        $arguments = [];
-        foreach ($method->getParameters() as $position => $parameter) {
-            $argument = $parameter->isVariadic() ? null : $this->argument($call, $position, $parameter->getName());
-
-            if ($argument !== null) {
-                $arguments[$parameter->getName()] = [$argument, $scope];
-            }
-        }
-
-        $reader = new ReturnedValuesVisitor($arguments);
-        $reader->enterClass($class, ClassMembers::nameResolver($declaring));
-
-        // Cloned, since the values are changed to be read by this visitor.
-        $stmts = (new NodeTraverser(new CloningVisitor, new SelfResolvingVisitor($class)))->traverse($stmts);
-        (new NodeTraverser($reader))->traverse($stmts);
-
-        return $reader->returned;
     }
 
     /**

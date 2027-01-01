@@ -15,7 +15,9 @@ use Spatie\LaravelData\Support\DataProperty;
  */
 abstract class DataProperties
 {
-    public readonly PropertyTypeResolver $types;
+    public readonly TypeSchemas $schemas;
+
+    protected PropertyTypeResolver $types;
 
     protected PropertyPhpDoc $phpDoc;
 
@@ -26,7 +28,8 @@ abstract class DataProperties
     public function __construct(TypeTransformer $openApiTransformer)
     {
         $this->phpDoc = new PropertyPhpDoc;
-        $this->types = new PropertyTypeResolver($openApiTransformer, $this->phpDoc);
+        $this->schemas = new TypeSchemas($openApiTransformer);
+        $this->types = new PropertyTypeResolver($this->schemas, $this->phpDoc);
         $this->applier = new SchemaAttributeApplier;
         $this->dates = new PropertyDateFormat;
     }

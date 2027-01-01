@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `allowedFilters()` and the other lists are read from `array_map()`,
+  `array_filter()`, `array_values()`, `array_unique()`, `array_reverse()`,
+  `array_keys()` and `foreach` loops.
+- Returning `$data->toArray()` documents the schema of the Data class.
 - **`#[Rule('min:3|max:9')]`**: plain Laravel rules in this attribute were
   ignored; request schemas now have their constraints and required-ness.
 - `@deprecated` on a `Data` property marks the field or query parameter as
@@ -43,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected valid values such as `Łódź`.
 
 ### Fixed
+- Query parameters holding a list of enums end with `[]`, without which PHP
+  reads a single value.
+- A name extended with `.=` is no longer documented as it was before.
 - **Dates typed as an interface or a plain PHP class** (`DateTimeInterface`,
   `CarbonInterface`, `DateTimeImmutable`) are documented as dates, in the format
   laravel-data reads or writes them in.

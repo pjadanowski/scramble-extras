@@ -40,7 +40,7 @@ class LaravelDataReflector
                 $this->addProperty($object, [$info['name']], $info['type'], $info['required']);
             }
 
-            return [$object, $properties->types->referencedClasses];
+            return [$object, $properties->schemas->referencedClasses];
         });
     }
 

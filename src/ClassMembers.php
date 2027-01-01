@@ -6,7 +6,10 @@ use Dedoc\Scramble\Infer\Reflector\MethodReflector;
 use Dedoc\Scramble\Infer\Services\FileNameResolver;
 use PhpParser\Node;
 use PhpParser\Node\ArrayItem;
+use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Array_;
+use PhpParser\Node\Expr\ConstFetch;
+use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
 use ReflectionClass;
 use Throwable;
@@ -51,20 +54,25 @@ class ClassMembers
     }
 
     /**
-     * The strings of a value as AST, so they are read like
-     * inline ones.
+     * The strings of a value as AST, so they are read like inline ones. Of
+     * other values, only the keys are kept.
      *
-     * @param  string|array<mixed>  $value
      */
-    public static function literal(string|array $value): String_|Array_
+    public static function literal(mixed $value): Expr
     {
         if (is_string($value)) {
             return new String_($value);
         }
 
-        $strings = array_filter($value, fn (mixed $item) => is_string($item) || is_array($item));
+        if (! is_array($value)) {
+            return new ConstFetch(new Name('null'));
+        }
 
-        return new Array_(array_map(fn (string|array $item) => new ArrayItem(self::literal($item)), array_values($strings)));
+        return new Array_(array_map(
+            fn (mixed $item, int|string $key) => new ArrayItem(self::literal($item), is_string($key) ? new String_($key) : null),
+            $value,
+            array_keys($value),
+        ));
     }
 
     /**
