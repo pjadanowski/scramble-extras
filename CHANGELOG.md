@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected valid values such as `Łódź`.
 
 ### Fixed
+- **Dates typed as an interface or a plain PHP class** (`DateTimeInterface`,
+  `CarbonInterface`, `DateTimeImmutable`) are documented as dates, in the format
+  laravel-data reads or writes them in.
+- `mixed` and untyped properties accept any value; they were documented as
+  strings. `iterable` is a list and `object` an object.
+- The field of `confirmed:other_field` in rules() is part of the request.
+- Descriptions of rules end with a full stop, so several on one property no
+  longer run together.
 - **Attributes replaced by rules()**: laravel-data ignores the validation
   attributes of a property that rules() has a key for (unless the class has
   `#[MergeValidationRules]`), but they were documented. The same goes for

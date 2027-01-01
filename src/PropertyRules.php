@@ -22,12 +22,14 @@ class PropertyRules
      * @param  bool  $fromAttributes  whether the property's validation attributes count
      * @param  list<mixed>  $plain  the plain Laravel rules of #[Rule('min:3|max:9')], one by one
      * @param  bool  $mustBeSent  whether leaving it out is an error even with a default
+     * @param  list<mixed>  $fromClass  its rules in rules()
      */
     private function __construct(
         private ReflectionProperty $property,
         public readonly bool $fromAttributes,
         public readonly array $plain,
         public readonly bool $mustBeSent,
+        private array $fromClass,
     ) {}
 
     public static function of(ReflectionProperty $property, DataClassRules $classRules, string $name): self
@@ -39,7 +41,7 @@ class PropertyRules
             array_push($plain, ...$attribute->newInstance()->get());
         }
 
-        return new self($property, $fromAttributes, DataRulesSchemaMerger::normalizeRules($plain), $classRules->require($name));
+        return new self($property, $fromAttributes, DataRulesSchemaMerger::normalizeRules($plain), $classRules->require($name), $classRules->for($name));
     }
 
     /**
@@ -77,13 +79,15 @@ class PropertyRules
      */
     public function confirmationName(string $name): ?string
     {
-        foreach ($this->plain as $rule) {
+        $rules = [...$this->plain, ...$this->fromClass];
+
+        foreach ($rules as $rule) {
             if (is_string($rule) && str_starts_with($rule, 'confirmed:')) {
                 return substr($rule, strlen('confirmed:'));
             }
         }
 
-        return in_array('confirmed', $this->plain, true) || $this->has(Confirmed::class) ? "{$name}_confirmation" : null;
+        return in_array('confirmed', $rules, true) || $this->has(Confirmed::class) ? "{$name}_confirmation" : null;
     }
 
     /**

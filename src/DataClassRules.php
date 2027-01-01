@@ -49,7 +49,15 @@ class DataClassRules
 
     public function require(string $name): bool
     {
-        return in_array('required', DataRulesSchemaMerger::normalizeRules(Arr::wrap($this->rules[$name] ?? [])), true);
+        return in_array('required', $this->for($name), true);
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    public function for(string $name): array
+    {
+        return DataRulesSchemaMerger::normalizeRules(Arr::wrap($this->rules[$name] ?? []));
     }
 
     /**

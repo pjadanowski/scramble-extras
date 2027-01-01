@@ -3,6 +3,7 @@
 namespace PawelJadanowski\ScrambleExtras;
 
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
+use Dedoc\Scramble\Support\Generator\Types\UnknownType;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
 use ReflectionClass;
 use ReflectionProperty;
@@ -79,7 +80,18 @@ abstract class DataProperties
             $analysis->type->setDescription($description);
         }
 
-        return $analysis->type;
+        return $this->isAnything($analysis->type)
+            ? (new AnyType)->addProperties($analysis->type)
+            : $analysis->type;
+    }
+
+    /**
+     * Whether neither the type nor an attribute says what the value is.
+     * Scramble's unknown type is a string to the reader.
+     */
+    protected function isAnything(OpenApiType $type): bool
+    {
+        return $type instanceof UnknownType && $type->format === '' && $type->min === null && $type->max === null;
     }
 
     protected function applyDeprecation(ReflectionProperty $property, AttributeAnalysis $analysis): void

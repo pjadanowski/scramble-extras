@@ -4,6 +4,7 @@ namespace PawelJadanowski\ScrambleExtras;
 
 use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
+use Dedoc\Scramble\Support\Generator\Types\MixedType as OpenApiMixedType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Generator\Types\UnknownType as OpenApiUnknownType;
@@ -36,6 +37,11 @@ class DataRulesSchemaMerger
         'format', 'pattern', 'enum', 'min', 'max', 'minItems', 'maxItems',
         'contentMediaType', 'description',
     ];
+
+    /**
+     * What a property without a type keeps when the rules give it one.
+     */
+    private const KEPT = ['description', 'enum', 'default', 'example', 'examples', 'deprecated'];
 
     public function __construct(protected TypeTransformer $openApiTransformer) {}
 
@@ -174,8 +180,15 @@ class DataRulesSchemaMerger
 
     protected function mergeType(OpenApiType $target, OpenApiType $rules): OpenApiType
     {
-        if ($target instanceof OpenApiUnknownType) {
-            return $rules;
+        // The rules know more than `mixed` does.
+        if ($target instanceof OpenApiUnknownType || $target instanceof OpenApiMixedType) {
+            foreach (self::KEPT as $field) {
+                if (property_exists($target, $field) && ! $this->isEmpty($target->{$field})) {
+                    $rules->{$field} = $target->{$field};
+                }
+            }
+
+            return $rules->nullable($target->nullable || $rules->nullable);
         }
 
         if (! $this->sameKind($target, $rules)) {

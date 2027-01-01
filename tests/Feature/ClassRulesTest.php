@@ -24,6 +24,8 @@ class ClassRulesTest extends TestCase
     {
         $router->post('api/replaced', [ClassRulesController::class, 'replaced']);
         $router->post('api/merged', [ClassRulesController::class, 'merged']);
+        $router->post('api/confirmed', [ClassRulesController::class, 'confirmed']);
+        $router->post('api/failing', [ClassRulesController::class, 'failing']);
         $router->post('api/outer', [ClassRulesController::class, 'outer']);
     }
 
@@ -43,6 +45,10 @@ class ClassRulesTest extends TestCase
             'required rejects null' => [ReplacedRulesData::class, ['note' => null] + $replaced, false],
             'an unvalidated property' => [ReplacedRulesData::class, ['free' => 'ab'] + $replaced, true],
             'merged rules keep the attributes' => [MergedRulesData::class, ['name' => 'ab'], false],
+            'confirmed by default field' => [ConfirmedRulesData::class, ['password' => 'x', 'inner' => ['pin' => 'x', 'pin_confirmation' => 'x']], false],
+            'confirmed nested' => [ConfirmedRulesData::class, ['password' => 'x', 'password_confirmation' => 'x', 'inner' => ['pin' => 'x']], false],
+            'confirmed by another field' => [ConfirmedRulesData::class, ['password' => 'x', 'password_confirmation' => 'x', 'inner' => ['pin' => 'x', 'pin_confirmation' => 'x'], 'code' => 'x'], false],
+            'all confirmed' => [ConfirmedRulesData::class, ['password' => 'x', 'password_confirmation' => 'x', 'inner' => ['pin' => 'x', 'pin_confirmation' => 'x'], 'code' => 'x', 'code_again' => 'x'], true],
             'nested rules' => [OuterRulesData::class, ['inner' => ['code' => 'abcd'], 'many' => []], false],
             'rules of nested items' => [OuterRulesData::class, ['inner' => ['code' => 'a'], 'many' => [['code' => 'abcd']]], false],
         ];
@@ -83,6 +89,22 @@ class ClassRulesTest extends TestCase
     public function test_merged_rules_keep_the_attributes(): void
     {
         $this->assertEquals(['type' => 'string', 'minLength' => 5, 'maxLength' => 9], $this->schema('/merged')['properties']['name']);
+    }
+
+    public function test_confirmations_asked_for_in_rules_are_documented(): void
+    {
+        $schema = $this->schema('/confirmed');
+
+        $this->assertSame(['password', 'inner', 'password_confirmation'], $schema['required']);
+        $this->assertSame('Must equal field password.', $schema['properties']['password_confirmation']['description']);
+        $this->assertSame('Must equal field code.', $schema['properties']['code_again']['description']);
+        $this->assertSame(['type' => 'string', 'description' => 'Must equal field pin.'], $schema['properties']['inner']['properties']['pin_confirmation']);
+        $this->assertSame(['pin', 'pin_confirmation'], $schema['properties']['inner']['required']);
+    }
+
+    public function test_rules_that_need_a_request_are_left_out(): void
+    {
+        $this->assertSame(['name' => ['type' => 'string', 'minLength' => 5]], $this->schema('/failing')['properties']);
     }
 
     public function test_nested_data_bring_their_own_rules(): void
@@ -150,8 +172,48 @@ class OuterRulesData extends Data
     ) {}
 }
 
+class PinData extends Data
+{
+    public function __construct(public string $pin) {}
+}
+
+class ConfirmedRulesData extends Data
+{
+    public function __construct(
+        public string $password,
+        public PinData $inner,
+        public ?string $code = null,
+    ) {}
+
+    public static function rules(): array
+    {
+        return [
+            'password' => ['required', 'confirmed'],
+            'inner.pin' => ['required', 'confirmed'],
+            'code' => ['nullable', 'confirmed:code_again'],
+        ];
+    }
+}
+
+class FailingRulesData extends Data
+{
+    public function __construct(
+        #[Min(5)]
+        public string $name,
+    ) {}
+
+    public static function rules(): array
+    {
+        throw new \RuntimeException('No user.');
+    }
+}
+
 class ClassRulesController
 {
+    public function confirmed(ConfirmedRulesData $data): void {}
+
+    public function failing(FailingRulesData $data): void {}
+
     public function replaced(ReplacedRulesData $data): void {}
 
     public function merged(MergedRulesData $data): void {}

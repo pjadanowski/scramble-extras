@@ -2,11 +2,14 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
+use Carbon\CarbonInterface;
+use DateTimeInterface;
 use Dedoc\Scramble\PhpDoc\PhpDocTypeHelper;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\BooleanType as OpenApiBooleanType;
 use Dedoc\Scramble\Support\Generator\Types\IntegerType as OpenApiIntegerType;
 use Dedoc\Scramble\Support\Generator\Types\NumberType as OpenApiNumberType;
+use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Generator\Types\UnknownType as OpenApiUnknownType;
@@ -150,7 +153,8 @@ class PropertyTypeResolver
             'string' => new OpenApiStringType,
             'bool', 'true', 'false' => new OpenApiBooleanType,
             'float' => new OpenApiNumberType,
-            'array' => new OpenApiArrayType,
+            'array', 'iterable' => new OpenApiArrayType,
+            'object' => new OpenApiObjectType,
             'mixed' => new OpenApiUnknownType,
             default => $this->resolveClassType($name),
         };
@@ -172,11 +176,11 @@ class PropertyTypeResolver
                 'string' => new StringType,
                 'bool', 'true', 'false' => new BooleanType,
                 'float' => new FloatType,
-                'array' => new ArrayType,
+                'array', 'iterable' => new ArrayType,
                 // Kept as a member: Scramble's anyOf ignores nullable().
                 'null' => new NullType,
                 'mixed' => null,
-                default => class_exists($type->getName()) || enum_exists($type->getName())
+                default => $this->isKnown($type->getName())
                     ? new ScrambleObjectType($type->getName())
                     : null,
             };
@@ -222,15 +226,37 @@ class PropertyTypeResolver
 
     protected function resolveClassType(string $className): OpenApiType
     {
-        if (! class_exists($className) && ! enum_exists($className)) {
-            return new OpenApiUnknownType;
+        return $this->isKnown($className)
+            ? $this->transform(new ScrambleObjectType($className))
+            : new OpenApiUnknownType;
+    }
+
+    /**
+     * Of the interfaces, only those of dates say what the value looks like.
+     */
+    protected function isKnown(string $class): bool
+    {
+        return class_exists($class) || enum_exists($class) || is_a($class, DateTimeInterface::class, true);
+    }
+
+    /**
+     * laravel-data reads and writes every kind of date the same way, but
+     * Scramble only knows Carbon.
+     */
+    protected function withCarbonDates(ScrambleType $type): ScrambleType
+    {
+        if ($type instanceof Union) {
+            return new Union(array_map($this->withCarbonDates(...), $type->types));
         }
 
-        return $this->transform(new ScrambleObjectType($className));
+        return $type instanceof ScrambleObjectType && $type->isInstanceOf(DateTimeInterface::class)
+            ? new ScrambleObjectType(CarbonInterface::class)
+            : $type;
     }
 
     protected function transform(ScrambleType $type): OpenApiType
     {
+        $type = $this->withCarbonDates($type);
         $this->collectClasses($type);
 
         return $this->openApiTransformer->transform($this->bypassTransformCacheForInput($type));

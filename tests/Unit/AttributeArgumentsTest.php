@@ -78,7 +78,7 @@ class AttributeArgumentsTest extends TestCase
      */
     public static function fieldReferences(): iterable
     {
-        yield 'reference in a list' => ['requiredWithReference', new StringType, 'Required with: email, phone'];
+        yield 'reference in a list' => ['requiredWithReference', new StringType, 'Required with: email, phone.'];
         yield 'reference' => ['sameReference', new StringType, 'Must equal field password.'];
         yield 'greater than a field' => ['greaterThanField', new IntegerType, 'Must be greater than field start.'];
         yield 'at most a field' => ['lessThanField', new IntegerType, 'Must be less than or equal to field limit.'];

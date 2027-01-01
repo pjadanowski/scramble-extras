@@ -3,9 +3,11 @@
 namespace PawelJadanowski\ScrambleExtras\Tests\Unit;
 
 use Dedoc\Scramble\Support\Generator\Types\StringType;
+use PawelJadanowski\ScrambleExtras\AnyType;
 use PawelJadanowski\ScrambleExtras\CachedSchemaType;
 use PawelJadanowski\ScrambleExtras\ConstrainedNumberType;
 use PawelJadanowski\ScrambleExtras\PatternedStringType;
+use Dedoc\Scramble\Support\Generator\Types\NumberType;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
@@ -79,5 +81,35 @@ class SupportTypesTest extends TestCase
         $type->nullable(true);
 
         $this->assertSame(['object', 'null'], $type->toArray()['type']);
+    }
+
+    #[Test]
+    public function cached_schema_type_takes_changes_made_by_other_extensions(): void
+    {
+        $type = new CachedSchemaType(['type' => ['object', 'null'], 'description' => 'Cached.']);
+
+        $this->assertSame('Cached.', $type->description);
+        $this->assertSame(['type' => ['object', 'null'], 'description' => 'Cached.', 'format' => 'custom'], $type->format('custom')->nullable(true)->toArray());
+    }
+
+    #[Test]
+    public function extra_keywords_are_in_every_openapi_version(): void
+    {
+        $type = (new ConstrainedNumberType('integer'))->setExclusiveMin(0);
+
+        if (! method_exists(NumberType::class, 'serializeAs32')) {
+            $this->markTestSkipped('This Scramble version only writes OpenAPI 3.1.');
+        }
+
+        $this->assertSame(0, $type->serializeAs32()['exclusiveMinimum']);
+        $this->assertSame('^a', (new PatternedStringType)->setPattern('^a')->serializeAs32()['pattern']);
+        $this->assertSame(['type' => 'object'], (new CachedSchemaType(['type' => 'object']))->serializeAs32());
+    }
+
+    #[Test]
+    public function any_type_says_what_is_known_about_the_value(): void
+    {
+        $this->assertSame('{}', json_encode((new AnyType)->toArray()));
+        $this->assertSame(['description' => 'Anything.', 'enum' => ['a', 1]], (new AnyType)->setDescription('Anything.')->enum(['a', 1])->toArray());
     }
 }

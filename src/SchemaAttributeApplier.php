@@ -10,6 +10,7 @@ use Dedoc\Scramble\Support\Generator\Types\NumberType as OpenApiNumberType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
+use Dedoc\Scramble\Support\Generator\Types\UnknownType as OpenApiUnknownType;
 use Illuminate\Support\Arr;
 use ReflectionAttribute;
 use ReflectionProperty;
@@ -278,6 +279,7 @@ class SchemaAttributeApplier
     protected function enumValue(OpenApiType $type, mixed $value): mixed
     {
         return match (true) {
+            $type instanceof OpenApiUnknownType => $value,
             $type instanceof OpenApiStringType && (is_int($value) || is_float($value)) => (string) $value,
             $type instanceof OpenApiNumberType && is_string($value) && is_numeric($value) => $value + 0,
             default => $value,
