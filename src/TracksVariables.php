@@ -226,7 +226,7 @@ trait TracksVariables
         }
 
         if ($target instanceof Variable && is_string($target->name)) {
-            $this->variables[$target->name] = [$value, $this->variables];
+            $this->variables[$target->name] = [$this->inLoop($target, $value), $this->variables];
         }
     }
 

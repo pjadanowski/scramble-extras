@@ -188,9 +188,14 @@ class PropertyTypeResolver
 
     protected function resolveDocType(TypeNode $docType): OpenApiType
     {
-        $scrambleType = $this->withoutMarkers(PhpDocTypeHelper::toType($docType));
+        $scrambleType = $this->withoutMarkers(PhpDocTypeHelper::toType(NonEmptyTypes::plain($docType)));
+        $type = $scrambleType === null ? new OpenApiUnknownType : $this->schemas->transform($scrambleType);
 
-        return $scrambleType === null ? new OpenApiUnknownType : $this->schemas->transform($scrambleType);
+        if (NonEmptyTypes::includes($docType) && ($type instanceof OpenApiStringType || $type instanceof OpenApiArrayType)) {
+            $type->setMin(1);
+        }
+
+        return $type;
     }
 
     /**

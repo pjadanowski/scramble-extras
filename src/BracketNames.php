@@ -2,10 +2,12 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
+use Dedoc\Scramble\Support\Generator\MissingValue;
 use Dedoc\Scramble\Support\Generator\Reference;
 use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
+use Dedoc\Scramble\Support\Generator\Types\Type;
 
 /**
  * Flattens an object for a multipart body (flat form fields) or a query string
@@ -43,6 +45,22 @@ class BracketNames
     }
 
     /**
+     * The default of an object is that of each of its fields.
+     */
+    private static function withDefaults(OpenApiObjectType $schema): OpenApiObjectType
+    {
+        $defaults = is_array($schema->default) ? $schema->default : [];
+
+        foreach ($schema->properties as $name => $type) {
+            if (isset($defaults[$name]) && $type instanceof Type && $type->default instanceof MissingValue) {
+                $type->default($defaults[$name]);
+            }
+        }
+
+        return $schema;
+    }
+
+    /**
      * A nested field is required only when every object above it is.
      */
     private static function flattenInto(OpenApiObjectType $flat, OpenApiObjectType $schema, string $prefix, bool $parentRequired): void
@@ -52,7 +70,7 @@ class BracketNames
             $isRequired = $parentRequired && in_array($name, $schema->required, true);
 
             if ($type instanceof OpenApiObjectType && $type->properties !== []) {
-                self::flattenInto($flat, $type, $key, $isRequired);
+                self::flattenInto($flat, self::withDefaults($type), $key, $isRequired);
 
                 continue;
             }

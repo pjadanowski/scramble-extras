@@ -8,9 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`->only()`, `->except()`** (and their `Permanently` and `When` forms) on a
+  returned `Data` or collection are documented: the response has a schema with
+  the properties that are left, nested ones (`only('artist.name')`) included.
+- `->additional([...])` is part of the response, next to the wrap key if there
+  is one.
+- `non-empty-string`, `non-empty-list<...>` and `non-empty-array<...>` in PHPDoc
+  are documented with `minLength` or `minItems`.
 - `allowedFilters()` and the other lists are read from `array_map()`,
   `array_filter()`, `array_values()`, `array_unique()`, `array_reverse()`,
-  `array_keys()` and `foreach` loops.
+  `array_keys()` and `foreach` loops, with `$filters[] =`, `array_push()`,
+  `array_merge()` or a spread.
 - Returning `$data->toArray()` documents the schema of the Data class.
 - **`#[Rule('min:3|max:9')]`**: plain Laravel rules in this attribute were
   ignored; request schemas now have their constraints and required-ness.
@@ -47,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected valid values such as `Łódź`.
 
 ### Fixed
+- Two returned `Data` of the same class with another `->wrap()` are both
+  documented, not only the last one (with Scramble versions that compare more
+  than the class).
+- Query parameters made of an object's fields keep their part of its default.
 - Query parameters holding a list of enums end with `[]`, without which PHP
   reads a single value.
 - A name extended with `.=` is no longer documented as it was before.

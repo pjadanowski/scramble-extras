@@ -27,6 +27,10 @@ class QueryBuilderMappedListsTest extends TestCase
         'loopedPush' => ['a', 'b'],
         'loopWithoutVariable' => ['same'],
         'loopOverAKnownVariable' => ['a', 'b'],
+        'mergedInLoop' => ['first', 'a', 'b'],
+        'spreadInLoop' => ['first', 'a', 'b'],
+        'replacedInLoop' => [],
+        'insideWhen' => ['a', 'b'],
         'valueChangedInLoop' => ['first'],
         'valueAppendedInLoop' => ['first'],
         'keyChangedInLoop' => ['first'],
@@ -171,6 +175,45 @@ class QueryBuilderMappedListsController
         }
 
         return QueryBuilder::for(User::class)->allowedFilters($filters)->get();
+    }
+
+    public function mergedInLoop(): mixed
+    {
+        $filters = ['first'];
+        foreach (['a', 'b'] as $name) {
+            $filters = array_merge($filters, [AllowedFilter::exact($name)]);
+        }
+
+        return QueryBuilder::for(User::class)->allowedFilters($filters)->get();
+    }
+
+    public function spreadInLoop(): mixed
+    {
+        $filters = ['first'];
+        foreach (['a', 'b'] as $name) {
+            $filters = [...$filters, AllowedFilter::exact($name)];
+        }
+
+        return QueryBuilder::for(User::class)->allowedFilters($filters)->get();
+    }
+
+    public function replacedInLoop(): mixed
+    {
+        $filters = ['first'];
+        foreach (['a', 'b'] as $name) {
+            $filters = [AllowedFilter::exact($name)];
+        }
+
+        return QueryBuilder::for(User::class)->allowedFilters($filters)->get();
+    }
+
+    public function insideWhen(): mixed
+    {
+        $names = ['a', 'b'];
+
+        return QueryBuilder::for(User::class)->when(request('x'), function ($query) use ($names) {
+            $query->allowedFilters($names);
+        })->get();
     }
 
     public function valueChangedInLoop(): mixed

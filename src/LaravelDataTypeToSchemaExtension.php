@@ -7,6 +7,7 @@ use Dedoc\Scramble\Support\Generator\ClassBasedReference;
 use Dedoc\Scramble\Support\Generator\Reference;
 use Dedoc\Scramble\Support\Generator\Response;
 use Dedoc\Scramble\Support\Generator\Schema;
+use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Type\ObjectType;
 use Dedoc\Scramble\Support\Type\Type;
@@ -41,6 +42,12 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
         }
 
         /** @var ObjectType $type */
+        $shape = ResponseShape::of($type);
+
+        if (! $shape->isEmpty() && ! InputBuild::shouldInline($type)) {
+            return InputBuild::suspended(fn () => (new ShapedSchemas($this->openApiTransformer))->build($type->name, $shape));
+        }
+
         return $this->reflector()->buildSchema(
             $type->name,
             input: InputBuild::shouldInline($type),
@@ -49,11 +56,12 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
 
     /**
      * Output schemas are reusable components. Inside a request body, nested
-     * Data are inlined with their input projection instead (no reference).
+     * Data are inlined with their input projection instead (no reference), and
+     * so is a Data returned in a shape of its own.
      */
     public function reference(ObjectType $type): ?Reference
     {
-        if (InputBuild::shouldInline($type)) {
+        if (InputBuild::shouldInline($type) || ! ResponseShape::of($type)->isEmpty()) {
             return null;
         }
 
@@ -70,10 +78,17 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
     public function toResponse(Type $type): ?Response
     {
         /** @var ObjectType $type */
-        $schema = $this->openApiTransformer->transform($type);
+        $wrapKey = ResponseWrapping::keyFor($type);
+        $shape = ResponseShape::of($type);
+        $schema = $this->openApiTransformer->transform($wrapKey === null ? $type : $shape->withoutAdditional()->on($type));
+        $body = ResponseWrapping::wrap($wrapKey, $schema);
+
+        if ($wrapKey !== null && $body instanceof OpenApiObjectType) {
+            (new ShapedSchemas($this->openApiTransformer))->addAdditional($body, $shape);
+        }
 
         return Response::make(200)
-            ->setContent('application/json', Schema::fromType(ResponseWrapping::wrap(ResponseWrapping::keyFor($type), $schema)))
+            ->setContent('application/json', Schema::fromType($body))
             ->setDescription('`'.($schema instanceof Reference ? $schema->getUniqueName() : class_basename($type->name)).'`');
     }
 

@@ -52,6 +52,8 @@ trait ResolvesDataCollectionItems
             $itemType->setAttribute(InputBuild::ATTRIBUTE, true);
         }
 
-        return $this->openApiTransformer->transform($itemType);
+        $shape = ResponseShape::of(last($type->templateTypes));
+
+        return $this->openApiTransformer->transform($shape->isEmpty() ? $itemType : $shape->on($itemType));
     }
 }

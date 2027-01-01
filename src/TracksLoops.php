@@ -4,7 +4,9 @@ namespace PawelJadanowski\ScrambleExtras;
 
 use PhpParser\Node;
 use PhpParser\Node\Arg;
+use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\Variable;
@@ -61,6 +63,37 @@ trait TracksLoops
         }
 
         return $added;
+    }
+
+    /**
+     * `$filters = [...$filters, $name]` and array_merge() in a loop add to what
+     * the variable holds, like `$filters[] =` does.
+     */
+    protected function inLoop(Variable $target, Expr $value): Expr
+    {
+        if ($this->loops === []) {
+            return $value;
+        }
+
+        $isMerge = $value instanceof FuncCall && $value->name instanceof Name && $value->name->toLowerString() === 'array_merge';
+
+        $lists = match (true) {
+            $value instanceof Array_ => [$value],
+            $isMerge => array_map(fn (Node $arg) => $arg instanceof Arg ? $arg->value : null, $value->args),
+            default => [],
+        };
+
+        $items = [];
+        foreach ($lists as $list) {
+            array_push($items, ...($list instanceof Array_ ? array_filter($list->items) : [new ArrayItem($list ?? $value, unpack: true)]));
+        }
+
+        $keepsTarget = array_filter($items, fn (ArrayItem $item) => $item->unpack && $item->value instanceof Variable && $item->value->name === $target->name) !== [];
+
+        return ! $keepsTarget ? $value : new Array_(array_map(
+            fn (ArrayItem $item) => $item->unpack ? $item : new ArrayItem($this->inEveryRound($item->value), $item->key, false, $item->getAttributes()),
+            $items,
+        ));
     }
 
     private function mentions(Expr $expr, ?Expr $variable): bool

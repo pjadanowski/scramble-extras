@@ -24,7 +24,8 @@ use Spatie\LaravelData\DataCollection;
  * transformed Data or collection. Typing it as JsonResponse<static, 200>
  * lets Scramble document the body with the regular Data/collection schema
  * (and keeps a later ->setStatusCode() working) instead of a bare string.
- * ->wrap() and ->withoutWrapping() are remembered on the type, and so is
+ * ->wrap(), ->withoutWrapping(), ->only(), ->except() and ->additional() are
+ * remembered on the type, and so is
  * ->toArray(), which turns Data into a plain array of the same shape.
  *
  * Ported from HishamM1/scramble-extras.
@@ -48,6 +49,11 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
             'toResponse' => $this->jsonResponse($event->getInstance()),
             'wrap' => $this->wrapped($event->getInstance(), $event->getArg('key', 0)),
             'toArray', 'jsonSerialize' => $this->asArray($event->getInstance(), $event->name),
+            'only', 'onlyPermanently' => $this->withPartials($event, 'only'),
+            'except', 'exceptPermanently' => $this->withPartials($event, 'except'),
+            'onlyWhen' => $this->withPartial($event->getInstance(), 'only', $event->getArg('only', 0), conditional: true),
+            'exceptWhen' => $this->withPartial($event->getInstance(), 'except', $event->getArg('except', 0), conditional: true),
+            'additional' => $this->withAdditional($event->getInstance(), $event->getArg('additional', 0)),
             'withoutWrapping' => $this->withWrapKey($event->getInstance(), false),
             default => null,
         };
@@ -60,11 +66,16 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
 
         $wrapKey = $this->hasEnvelope($instance) ? null : ResponseWrapping::keyFor($instance);
 
-        $instance = clone $instance;
+        // laravel-data adds these next to the wrap key.
+        $shape = ResponseShape::of($instance);
+        $instance = $wrapKey === null ? clone $instance : $shape->withoutAdditional()->on($instance);
         $instance->setAttribute(LaravelDataPartialsParametersExtension::RESPONDED_ATTRIBUTE, true);
 
         return new Generic(JsonResponse::class, [
-            $wrapKey === null ? $instance : new KeyedArrayType([new ArrayItemType_($wrapKey, $instance)]),
+            $wrapKey === null ? $instance : new KeyedArrayType([
+                new ArrayItemType_($wrapKey, $instance),
+                ...array_map(fn (string $name, Type $value) => new ArrayItemType_($name, $value), array_keys($shape->additional), $shape->additional),
+            ]),
             $status,
             new KeyedArrayType,
         ]);
@@ -83,6 +94,7 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
 
         $instance = $this->hasEnvelope($instance) ? clone $instance : $this->withWrapKey($instance, false);
         $instance->setAttribute(self::ARRAY_ATTRIBUTE, true);
+        DistinctTypes::mark($instance);
 
         return $instance;
     }
@@ -101,6 +113,49 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
             && (new ReflectionMethod($class, $method))->getFileName() === (new ReflectionClass(TransformableData::class))->getFileName();
     }
 
+    /**
+     * @param  'only'|'except'  $method
+     */
+    protected function withPartials(MethodCallEvent $event, string $method): ObjectType
+    {
+        return array_reduce(
+            $event->arguments->all(),
+            fn (ObjectType $instance, Type $expression) => $this->withPartial($instance, $method, $expression),
+            $event->getInstance(),
+        );
+    }
+
+    /**
+     * @param  'only'|'except'  $method
+     */
+    protected function withPartial(ObjectType $instance, string $method, Type $expression, bool $conditional = false): ObjectType
+    {
+        $expression = $expression instanceof LiteralStringType ? $expression->value : null;
+
+        // A collection passes them on to its items.
+        if ($instance instanceof Generic && ($item = last($instance->templateTypes)) instanceof ObjectType) {
+            $instance = clone $instance;
+            $instance->templateTypes[array_key_last($instance->templateTypes)] = ResponseShape::of($item)->withPartial($method, $expression, $conditional)->on($item);
+
+            return $instance;
+        }
+
+        return ResponseShape::of($instance)->withPartial($method, $expression, $conditional)->on($instance);
+    }
+
+    protected function withAdditional(ObjectType $instance, Type $additional): ObjectType
+    {
+        $values = [];
+
+        foreach ($additional instanceof KeyedArrayType ? $additional->items : [] as $item) {
+            if (is_string($item->key)) {
+                $values[$item->key] = $item->value;
+            }
+        }
+
+        return ResponseShape::of($instance)->withAdditional($values)->on($instance);
+    }
+
     protected function wrapped(ObjectType $instance, Type $key): ObjectType
     {
         return $key instanceof LiteralStringType ? $this->withWrapKey($instance, $key->value) : $instance;
@@ -110,6 +165,7 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
     {
         $instance = clone $instance;
         $instance->setAttribute(ResponseWrapping::ATTRIBUTE, $key);
+        DistinctTypes::mark($instance);
 
         return $instance;
     }

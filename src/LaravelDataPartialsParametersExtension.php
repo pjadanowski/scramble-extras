@@ -80,8 +80,9 @@ class LaravelDataPartialsParametersExtension extends OperationExtension
         if ($type->isInstanceOf(JsonResponse::class)) {
             $body = $type instanceof Generic ? ($type->templateTypes[0] ?? null) : null;
 
-            // ->toResponse() of a wrapped Data: ['data' => Data].
-            if ($body instanceof KeyedArrayType && count($body->items) === 1) {
+            // ->toResponse() of a wrapped Data: ['data' => Data], and what
+            // ->additional() puts next to it.
+            if ($body instanceof KeyedArrayType && $body->items !== []) {
                 $body = $body->items[0]->value;
             }
 

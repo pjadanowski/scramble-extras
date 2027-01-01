@@ -18,6 +18,9 @@ use Spatie\LaravelData\Support\DataProperty;
  */
 class OutputProperties extends DataProperties
 {
+    /**
+     * @return list<array{name: string, property: string, type: OpenApiType, required: bool}>
+     */
     public function describe(string $dataClass): array
     {
         $wrapKeys = $this->collectionWrapKeys($dataClass);
@@ -26,6 +29,7 @@ class OutputProperties extends DataProperties
         foreach ($this->documentedProperties($dataClass) as $name => $property) {
             $described[] = [
                 'name' => (string) $name,
+                'property' => $property->getName(),
                 'type' => $this->describeType($property, $wrapKeys[$property->getName()] ?? null),
                 // laravel-data writes every property except Optional and Lazy ones
                 // (null for a nullable one, the default for a defaulted one).
