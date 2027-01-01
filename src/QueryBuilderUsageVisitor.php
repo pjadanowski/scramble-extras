@@ -2,6 +2,7 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
+use Dedoc\Scramble\Infer\Reflector\MethodReflector;
 use Dedoc\Scramble\Infer\Services\FileNameResolver;
 use Illuminate\Database\Eloquent\Model;
 use PhpParser\Node;
@@ -12,19 +13,31 @@ use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\Assign;
 use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Expr\Match_;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\StaticCall;
+use PhpParser\Node\Expr\StaticPropertyFetch;
+use PhpParser\Node\Expr\Ternary;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
+use PhpParser\Node\MatchArm;
 use PhpParser\Node\Scalar\String_;
+use PhpParser\Node\Stmt\Else_;
+use PhpParser\Node\Stmt\ElseIf_;
+use PhpParser\Node\Stmt\If_;
+use PhpParser\Node\Stmt\Return_;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\CloningVisitor;
 use PhpParser\NodeVisitorAbstract;
 use ReflectionClass;
+use ReflectionMethod;
 use Spatie\QueryBuilder\AllowedFilter;
 use Spatie\QueryBuilder\AllowedInclude;
 use Spatie\QueryBuilder\AllowedSort;
 use Spatie\QueryBuilder\QueryBuilder;
+use Throwable;
 
 /**
  * AST visitor that collects spatie/laravel-query-builder configuration from a
@@ -40,7 +53,8 @@ use Spatie\QueryBuilder\QueryBuilder;
  * the method instantiates - in $pendingMethods.
  *
  * A list can be written inline, or come from a local variable (`$filters =
- * [...]`, `$filters[] = ...`), a class constant, a spread or array_merge().
+ * [...]`, `$filters[] = ...`), a class constant, a property's default, a
+ * method that returns it, a spread or array_merge().
  */
 class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 {
@@ -92,6 +106,27 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
      */
     protected array $variables = [];
 
+    /**
+     * The if statements being walked, outermost first: the variables before
+     * it, and after each of its branches that goes on.
+     *
+     * @var list<array{node: If_, before: array<string, mixed>, after: list<array<string, mixed>>, inFirstBranch: bool}>
+     */
+    protected array $conditions = [];
+
+    /**
+     * How deep methods returning lists are read from each other.
+     */
+    private const MAX_CALL_DEPTH = 5;
+
+    /**
+     * The methods whose returned values are being read, outermost first. One
+     * that calls itself isn't read again.
+     *
+     * @var list<string>
+     */
+    protected array $callStack = [];
+
     public function __construct(protected ?FileNameResolver $nameResolver) {}
 
     /**
@@ -106,15 +141,14 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     public function beforeTraverse(array $nodes)
     {
         $this->variables = [];
+        $this->conditions = [];
 
         return null;
     }
 
     public function enterNode(Node $node)
     {
-        if ($node instanceof Assign) {
-            $this->rememberVariable($node);
-        }
+        $this->trackVariables($node);
 
         if ($node instanceof StaticCall && $this->isQueryBuilderFor($node)) {
             $this->found = true;
@@ -162,6 +196,116 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         }
 
         return null;
+    }
+
+    protected function trackVariables(Node $node): void
+    {
+        if ($node instanceof Assign) {
+            $this->rememberVariable($node);
+        }
+
+        if ($node instanceof If_) {
+            $this->conditions[] = ['node' => $node, 'before' => $this->variables, 'after' => [], 'inFirstBranch' => true];
+        } elseif ($node instanceof ElseIf_ || $node instanceof Else_) {
+            // The previous branch is over, this one starts from the same state.
+            $this->endFirstBranch();
+            $this->variables = end($this->conditions)['before'];
+        }
+    }
+
+    public function leaveNode(Node $node)
+    {
+        if ($node instanceof ElseIf_ || $node instanceof Else_) {
+            $this->endBranch($node->stmts);
+        }
+
+        if ($node instanceof If_) {
+            $this->endFirstBranch();
+            $condition = array_pop($this->conditions);
+            $outcomes = $condition['after'];
+
+            if ($node->else === null) {
+                array_unshift($outcomes, $condition['before']);
+            }
+
+            $this->variables = $this->mergeVariables($outcomes, $condition['before']);
+        }
+
+        return null;
+    }
+
+    /**
+     * The `if` itself has no node for its first branch.
+     */
+    protected function endFirstBranch(): void
+    {
+        $condition = count($this->conditions) - 1;
+
+        if ($this->conditions[$condition]['inFirstBranch']) {
+            $this->conditions[$condition]['inFirstBranch'] = false;
+            $this->endBranch($this->conditions[$condition]['node']->stmts);
+        }
+    }
+
+    /**
+     * Keeps the variables of a branch, unless it leaves the method.
+     *
+     * @param  array<Node\Stmt>  $stmts
+     */
+    protected function endBranch(array $stmts): void
+    {
+        $last = end($stmts);
+        $leaves = $last instanceof Return_
+            || ($last instanceof Node\Stmt\Expression && $last->expr instanceof Node\Expr\Throw_);
+
+        if (! $leaves) {
+            $this->conditions[count($this->conditions) - 1]['after'][] = $this->variables;
+        }
+    }
+
+    /**
+     * The variables after a condition: one that differs between the branches
+     * can hold the entries of each.
+     *
+     * @param  list<array<string, mixed>>  $outcomes
+     * @param  array<string, mixed>  $before
+     * @return array<string, mixed>
+     */
+    protected function mergeVariables(array $outcomes, array $before): array
+    {
+        if (count($outcomes) < 2) {
+            return $outcomes[0] ?? $before;
+        }
+
+        $merged = [];
+
+        foreach (array_keys(array_merge(...$outcomes)) as $name) {
+            $values = [];
+            foreach ($outcomes as $outcome) {
+                if (isset($outcome[$name]) && ! in_array($outcome[$name][0], array_column($values, 0), true)) {
+                    $values[] = $outcome[$name];
+                }
+            }
+
+            if (count($values) === 1) {
+                $merged[$name] = $values[0];
+
+                continue;
+            }
+
+            // Listed here, so that a chain of conditions doesn't double the
+            // entries with each of them.
+            $items = [];
+            foreach ($values as [$expr, $scope]) {
+                foreach ($this->expand($expr, $expr, $scope, calls: false) as $item) {
+                    $items[spl_object_id($item[0])] ??= $item;
+                }
+            }
+
+            $merged[$name] = [new AlternativeValues(array_values($items)), []];
+        }
+
+        return $merged;
     }
 
     /**
@@ -295,7 +439,8 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     {
         $sorts = [];
 
-        foreach ($this->listItems($node) as [$expr, , $scope]) {
+        // Only one branch of a condition can be the default.
+        foreach ($this->listItems($node, branches: false) as [$expr, , $scope]) {
             $name = $this->stringValue($expr, $scope);
 
             if ($name === null) {
@@ -392,29 +537,44 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
                 return null;
             }
 
-            [$value, $scope] = $this->resolve($value, $scope);
+            // Several values are separated like in the query string; one that
+            // can't be read leaves the default unknown.
+            $values = array_map(
+                fn (array $item) => $this->queryValue($item[0], $item[2]),
+                $this->expand($value, $value, $scope, branches: false),
+            );
 
-            if ($value instanceof ClassConstFetch) {
-                $constant = $this->constantValue($value);
-                $constant = $constant instanceof \BackedEnum ? $constant->value : $constant;
-
-                return is_int($constant) || is_float($constant) ? (string) $constant : (is_string($constant) ? $constant : null);
-            }
-
-            if ($value instanceof Node\Expr\ConstFetch) {
-                $name = $value->name->toLowerString();
-
-                return in_array($name, ['true', 'false'], true) ? $name : null;
-            }
-
-            if ($value instanceof Node\Scalar\LNumber || $value instanceof Node\Scalar\DNumber) {
-                return (string) $value->value;
-            }
-
-            return $this->stringValue($value, $scope);
+            return $values === [] || in_array(null, $values, true)
+                ? null
+                : implode(config('query-builder.delimiter') ?? ',', $values);
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $scope
+     */
+    protected function queryValue(Node\Expr $value, array $scope): ?string
+    {
+        if ($value instanceof ClassConstFetch) {
+            $constant = $this->constantValue($value);
+            $constant = $constant instanceof \BackedEnum ? $constant->value : $constant;
+
+            return is_int($constant) || is_float($constant) || is_string($constant) ? (string) $constant : null;
+        }
+
+        if ($value instanceof Node\Expr\ConstFetch) {
+            $name = $value->name->toLowerString();
+
+            return in_array($name, ['true', 'false'], true) ? $name : null;
+        }
+
+        if ($value instanceof Node\Scalar\LNumber || $value instanceof Node\Scalar\DNumber) {
+            return (string) $value->value;
+        }
+
+        return $this->stringValue($value, $scope);
     }
 
     /**
@@ -457,17 +617,19 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     /**
      * The entries passed to a variadic-or-array method like
      * allowedSorts('a', 'b') / allowedSorts(['a', 'b']), each with the node
-     * that carries its doc comment and the variables it can refer to.
+     * that carries its doc comment and the variables it can refer to. With
+     * $branches, a condition (`$admin ? [...] : [...]`, match) gives the
+     * entries of all its branches.
      *
      * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
      */
-    protected function listItems(MethodCall $node): array
+    protected function listItems(MethodCall $node, bool $branches = true): array
     {
         $items = [];
 
         foreach ($node->args as $arg) {
             if ($arg instanceof Arg) {
-                array_push($items, ...$this->expand($arg->value, $arg, $this->variables));
+                array_push($items, ...$this->expand($arg->value, $arg, $this->variables, $branches));
             }
         }
 
@@ -478,14 +640,38 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
      * @param  array<string, mixed>  $scope
      * @return list<array{0: Node\Expr, 1: Node, 2: array<string, mixed>}>
      */
-    protected function expand(Node\Expr $expr, Node $host, array $scope): array
+    protected function expand(Node\Expr $expr, Node $host, array $scope, bool $branches = true, bool $calls = true): array
     {
         [$expr, $scope] = $this->resolve($expr, $scope);
         $items = [];
 
+        if ($expr instanceof AlternativeValues && $branches) {
+            foreach ($expr->items as [$item, $itemHost, $itemScope]) {
+                array_push($items, ...$this->expand($item, $itemHost, $itemScope, $branches, $calls));
+            }
+
+            return $items;
+        }
+
+        if ($calls && ($expr instanceof MethodCall || $expr instanceof StaticCall)) {
+            $returned = $this->returnedValues($expr, $scope);
+
+            if ($returned !== [] && ($branches || count($returned) === 1)) {
+                $this->callStack[] = $this->callKey($expr);
+
+                foreach ($returned as [$value, $valueScope]) {
+                    array_push($items, ...$this->expand($value, $value, $valueScope, $branches, $calls));
+                }
+
+                array_pop($this->callStack);
+
+                return $items;
+            }
+        }
+
         if ($expr instanceof Array_) {
             foreach ($expr->items as $item) {
-                array_push($items, ...$this->expand($item->value, $item, $scope));
+                array_push($items, ...$this->expand($item->value, $item, $scope, $branches, $calls));
             }
 
             return $items;
@@ -494,14 +680,108 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         if ($expr instanceof FuncCall && $expr->name instanceof Node\Name && $expr->name->toLowerString() === 'array_merge') {
             foreach ($expr->args as $arg) {
                 if ($arg instanceof Arg) {
-                    array_push($items, ...$this->expand($arg->value, $arg, $scope));
+                    array_push($items, ...$this->expand($arg->value, $arg, $scope, $branches, $calls));
                 }
             }
 
             return $items;
         }
 
-        return [[$expr, $host, $scope]];
+        $alternatives = match (true) {
+            ! $branches => [],
+            $expr instanceof Ternary => [$expr->if ?? $expr->cond, $expr->else],
+            $expr instanceof Match_ => array_map(fn (MatchArm $arm) => $arm->body, $expr->arms),
+            default => [],
+        };
+
+        foreach ($alternatives as $alternative) {
+            array_push($items, ...$this->expand($alternative, $host, $scope, $branches, $calls));
+        }
+
+        return $alternatives === [] ? [[$expr, $host, $scope]] : $items;
+    }
+
+    /**
+     * What `$this->filters()`, `self::filters()` or `User::filters()`
+     * returns, one value per return statement.
+     *
+     * @param  array<string, mixed>  $scope
+     * @return list<array{0: Node\Expr, 1: array<string, mixed>}>
+     */
+    protected function returnedValues(MethodCall|StaticCall $call, array $scope): array
+    {
+        $key = $this->callKey($call);
+
+        if ($key === null || in_array($key, $this->callStack, true) || count($this->callStack) >= self::MAX_CALL_DEPTH) {
+            return [];
+        }
+
+        [$class, $name] = explode('::', $key);
+
+        if (! method_exists($class, $name)) {
+            return [];
+        }
+
+        $method = new ReflectionMethod($class, $name);
+        $declaring = $method->getDeclaringClass()->getName();
+
+        if (str_starts_with($declaring, 'Spatie\\QueryBuilder\\') || str_starts_with($declaring, 'Illuminate\\')) {
+            return [];
+        }
+
+        try {
+            $stmts = MethodReflector::make($declaring, $method->getName())->getAstNode()?->stmts;
+        } catch (Throwable) {
+            return [];
+        }
+
+        if ($stmts === null) {
+            return [];
+        }
+
+        $arguments = [];
+        foreach ($method->getParameters() as $position => $parameter) {
+            $argument = $this->argument($call, $position, $parameter->getName());
+
+            if ($argument !== null && ! $parameter->isVariadic()) {
+                $arguments[$parameter->getName()] = [$argument, $scope];
+            }
+        }
+
+        $file = $method->getDeclaringClass()->getFileName();
+        $reader = new ReturnedValuesVisitor($arguments);
+        $reader->enterClass($class, $file ? FileNameResolver::createForFile($file) : null);
+
+        // The values are read by this visitor, in the class it walks.
+        $traverser = new NodeTraverser(new CloningVisitor, new class($class) extends NodeVisitorAbstract
+        {
+            public function __construct(private string $class) {}
+
+            public function enterNode(Node $node)
+            {
+                return $node instanceof Node\Name && in_array($node->toLowerString(), ['self', 'static'], true)
+                    ? new Node\Name\FullyQualified($this->class)
+                    : null;
+            }
+        });
+
+        (new NodeTraverser($reader))->traverse($traverser->traverse($stmts));
+
+        return $reader->returned;
+    }
+
+    /**
+     * The method a call on `$this` or a class means, as `Class::method`.
+     */
+    protected function callKey(MethodCall|StaticCall $call): ?string
+    {
+        $class = match (true) {
+            $call instanceof StaticCall => $this->classOf($call->class),
+            $call->var instanceof Variable && $call->var->name === 'this' => $this->currentClass,
+            default => null,
+        };
+
+        return $class !== null && $call->name instanceof Identifier ? "{$class}::{$call->name->name}" : null;
     }
 
     protected function rememberVariable(Assign $node): void
@@ -521,7 +801,8 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * Replaces a local variable or a class constant with its value.
+     * Replaces a local variable, a class constant or a property with its
+     * value.
      *
      * @param  array<string, mixed>  $scope
      * @return array{0: Node\Expr, 1: array<string, mixed>}
@@ -532,8 +813,8 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
             [$expr, $scope] = $scope[$expr->name];
         }
 
-        if ($expr instanceof ClassConstFetch) {
-            $value = $this->constantValue($expr);
+        if ($expr instanceof ClassConstFetch || $expr instanceof PropertyFetch || $expr instanceof StaticPropertyFetch) {
+            $value = $expr instanceof ClassConstFetch ? $this->constantValue($expr) : $this->propertyDefault($expr);
 
             if (is_string($value) || is_array($value)) {
                 return [$this->literal($value), []];
@@ -571,9 +852,7 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
             return null;
         }
 
-        $class = in_array($node->class->toLowerString(), ['self', 'static'], true)
-            ? $this->currentClass
-            : $this->resolveClassName($node->class);
+        $class = $this->classOf($node->class);
 
         // A private constant is only visible on the class that declares it,
         // which can be a parent of the class being walked.
@@ -586,6 +865,44 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         }
 
         return null;
+    }
+
+    /**
+     * The value `$this->sorts` / `self::$sorts` is declared with.
+     */
+    protected function propertyDefault(PropertyFetch|StaticPropertyFetch $node): mixed
+    {
+        $class = match (true) {
+            ! $node->name instanceof Identifier => null,
+            $node instanceof StaticPropertyFetch => $this->classOf($node->class),
+            $node->var instanceof Variable && $node->var->name === 'this' => $this->currentClass,
+            default => null,
+        };
+
+        // Like a constant, a private one is declared by one of the parents.
+        for (; $class !== null && class_exists($class); $class = get_parent_class($class) ?: null) {
+            $defaults = (new ReflectionClass($class))->getDefaultProperties();
+
+            if (array_key_exists($node->name->name, $defaults)) {
+                return $defaults[$node->name->name];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The class a name in the walked code stands for.
+     */
+    protected function classOf(Node $class): ?string
+    {
+        if (! $class instanceof Node\Name) {
+            return null;
+        }
+
+        return in_array($class->toLowerString(), ['self', 'static'], true)
+            ? $this->currentClass
+            : $this->resolveClassName($class);
     }
 
     /**
@@ -649,12 +966,31 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
 
     /**
      * The model of `QueryBuilder::for(User::class)`, `for(User::query())`
-     * or `for(User::where(...))`.
+     * or `for(User::where(...))`, also through a variable
+     * (`$query = User::query(); $query = $query->where(...)`).
+     *
+     * @param  array<string, mixed>|null  $scope
      */
-    protected function extractModelClass(?Node $node): ?string
+    protected function extractModelClass(?Node $node, ?array $scope = null): ?string
     {
-        if ($node instanceof Variable) {
-            [$node] = $this->resolve($node, $this->variables);
+        $scope ??= $this->variables;
+        $root = $this->chainRoot($node);
+
+        if ($root instanceof Variable) {
+            [$value, $valueScope] = $this->resolve($root, $scope);
+
+            return $value instanceof Variable ? null : $this->extractModelClass($value, $valueScope);
+        }
+
+        if ($root instanceof AlternativeValues) {
+            foreach ($root->items as [$item, , $itemScope]) {
+                $class = $this->extractModelClass($item, $itemScope);
+                if ($class !== null) {
+                    return $class;
+                }
+            }
+
+            return null;
         }
 
         $class = $this->extractClassConst($node);
@@ -663,7 +999,6 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         }
 
         // User::query() / User::where(...)->...: only a model is a model.
-        $root = $this->chainRoot($node);
         if ($root instanceof StaticCall && $root->class instanceof Node\Name) {
             $class = $this->resolveClassName($root->class);
 
@@ -698,6 +1033,10 @@ class QueryBuilderUsageVisitor extends NodeVisitorAbstract
         }
 
         $shortName = $class->toString();
+
+        if ($class instanceof Node\Name\FullyQualified) {
+            return $shortName;
+        }
 
         if ($this->nameResolver) {
             return ($this->nameResolver)($shortName);

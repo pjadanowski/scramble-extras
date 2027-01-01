@@ -2,7 +2,6 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
-use Dedoc\Scramble\Infer\Services\FileNameResolver;
 use Dedoc\Scramble\PhpDoc\PhpDocTypeHelper;
 use Dedoc\Scramble\Support\Generator\Components;
 use Dedoc\Scramble\Support\Generator\Reference;
@@ -15,7 +14,6 @@ use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Generator\Types\UnknownType as OpenApiUnknownType;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
-use Dedoc\Scramble\Support\PhpDoc;
 use Dedoc\Scramble\Support\Type\ArrayItemType_;
 use Dedoc\Scramble\Support\Type\ArrayType;
 use Dedoc\Scramble\Support\Type\BooleanType;
@@ -29,7 +27,6 @@ use Dedoc\Scramble\Support\Type\StringType;
 use Dedoc\Scramble\Support\Type\Type as ScrambleType;
 use Dedoc\Scramble\Support\Type\Union;
 use Illuminate\Support\Arr;
-use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocTextNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
 use ReflectionClass;
 use ReflectionNamedType;
@@ -42,7 +39,9 @@ use Spatie\LaravelData\Attributes\Hidden;
 use Spatie\LaravelData\Attributes\InjectsPropertyValue;
 use Spatie\LaravelData\Attributes\Validation\Date;
 use Spatie\LaravelData\Attributes\Validation\DateFormat;
+use Spatie\LaravelData\Attributes\Validation\Rule;
 use Spatie\LaravelData\Attributes\WithCast;
+use Spatie\LaravelData\Attributes\WithCastAndTransformer;
 use Spatie\LaravelData\Attributes\WithTransformer;
 use Spatie\LaravelData\Casts\DateTimeInterfaceCast;
 use Spatie\LaravelData\Optional;
@@ -65,6 +64,8 @@ class LaravelDataReflector
      * @var array<int, string>
      */
     protected array $referencedClasses = [];
+
+    protected PropertyPhpDoc $phpDoc;
 
     /**
      * Data classes whose input (request body) schema is being built, outermost
@@ -102,7 +103,9 @@ class LaravelDataReflector
         protected Components $components,
         /** @var list<string>|null the parameters of the route the input is for, null when unknown */
         protected ?array $routeParameters = null,
-    ) {}
+    ) {
+        $this->phpDoc = new PropertyPhpDoc;
+    }
 
     public function buildSchema(string $dataClass, bool $input = false): OpenApiObjectType
     {
@@ -172,6 +175,7 @@ class LaravelDataReflector
         $reflection = new ReflectionClass($dataClass);
         $object = new OpenApiObjectType;
         $required = [];
+        $nested = [];
 
         $mappedNames = $this->mappedNames($dataClass, $input);
         $wrapKeys = $input ? [] : $this->collectionWrapKeys($dataClass);
@@ -191,6 +195,14 @@ class LaravelDataReflector
                 continue;
             }
 
+            // #[MapInputName('address.city')] reads a nested value. Output
+            // keys are written as they are.
+            if ($input && str_contains($info['name'], '.')) {
+                $nested[] = $info;
+
+                continue;
+            }
+
             $object->addProperty($info['name'], $info['type']);
 
             if ($info['required']) {
@@ -200,7 +212,40 @@ class LaravelDataReflector
 
         $object->setRequired($required);
 
+        foreach ($nested as $info) {
+            $this->addNestedProperty($object, explode('.', $info['name']), $info['type'], $info['required']);
+        }
+
         return $object;
+    }
+
+    /**
+     * Adds a property at a path of objects, creating those that are missing.
+     * A required value makes every object above it required.
+     *
+     * @param  non-empty-list<string>  $path
+     */
+    protected function addNestedProperty(OpenApiObjectType $object, array $path, OpenApiType $type, bool $required): void
+    {
+        $name = array_shift($path);
+
+        if ($path === []) {
+            $object->addProperty($name, $type);
+        } else {
+            $parent = $object->hasProperty($name) ? $object->getProperty($name) : new OpenApiObjectType;
+
+            // Another property already says what is there.
+            if (! $parent instanceof OpenApiObjectType) {
+                return;
+            }
+
+            $object->addProperty($name, $parent);
+            $this->addNestedProperty($parent, $path, $type, $required);
+        }
+
+        if ($required && ! in_array($name, $object->required, true)) {
+            $object->addRequired([$name]);
+        }
     }
 
     protected function cache(): ?SchemaCache
@@ -394,7 +439,9 @@ class LaravelDataReflector
     protected function describeProperty(ReflectionProperty $property, bool $input, string $name, ?string $wrapKey = null): ?array
     {
         $isHidden = $this->hasAttribute($property, Hidden::class);
-        $isComputed = $this->hasAttribute($property, Computed::class);
+        // A property without a stored value (PHP 8.4 hooks) counts as computed.
+        $isComputed = $this->hasAttribute($property, Computed::class)
+            || (method_exists($property, 'isVirtual') && $property->isVirtual());
 
         // Hidden never appears in output. Computed never appears in input.
         if (! $input && $isHidden) {
@@ -443,7 +490,7 @@ class LaravelDataReflector
                 $this->resolveClassType($collectionOf),
             );
         } else {
-            $openApiType = $this->resolveType($effectiveTypes, $this->extractDocType($property));
+            $openApiType = $this->resolveType($effectiveTypes, $this->phpDoc->type($property));
         }
 
         if ($isNullable) {
@@ -451,15 +498,26 @@ class LaravelDataReflector
         }
 
         $applier = new SchemaAttributeApplier;
-        // How a date is validated says nothing about how it is written.
-        $isWrittenDate = ! $input && $openApiType instanceof OpenApiStringType && $openApiType->format === 'date-time';
-        $analysis = $applier->analyze($property, $openApiType, except: $isWrittenDate ? [Date::class, DateFormat::class] : []);
+        // How a date is validated says nothing about how it is written. When
+        // it is read, #[Date] accepts more than the cast does, which needs
+        // its own format.
+        $isDate = $openApiType instanceof OpenApiStringType && $openApiType->format === 'date-time';
+        $analysis = $applier->analyze($property, $openApiType, except: match (true) {
+            ! $isDate => [],
+            $input => [Date::class],
+            default => [Date::class, DateFormat::class],
+        });
         $openApiType = $analysis->type;
         $this->applyDateTransformFormat($property, $analysis, $applier, $input);
+        if ($input) {
+            $this->applyRuleAttributes($property, $analysis);
+            $openApiType = $analysis->type;
+        }
+        $this->applyDeprecation($property, $analysis);
         $applier->applyExamplesFromPhpDoc($property, $openApiType);
 
         $description = $this->buildDescription(
-            base: $this->extractDescription($property),
+            base: $this->phpDoc->description($property),
             notes: $analysis->notes,
         );
         if ($description !== '') {
@@ -525,6 +583,11 @@ class LaravelDataReflector
             ? [WithCast::class, DateTimeInterfaceCast::class]
             : [WithTransformer::class, DateTimeInterfaceTransformer::class];
 
+        // Always a custom class: laravel-data has none that does both.
+        if ($this->hasAttribute($property, WithCastAndTransformer::class)) {
+            return;
+        }
+
         $formats = null;
 
         foreach ($property->getAttributes($attribute) as $reflectionAttribute) {
@@ -549,6 +612,47 @@ class LaravelDataReflector
         if ($note !== null) {
             $analysis->addNote($note);
         }
+    }
+
+    /**
+     * #[Rule('min:3|max:9')] holds plain Laravel rules, which are documented
+     * like those of rules().
+     */
+    protected function applyRuleAttributes(ReflectionProperty $property, AttributeAnalysis $analysis): void
+    {
+        $rules = [];
+        foreach ($property->getAttributes(Rule::class) as $attribute) {
+            array_push($rules, ...$attribute->newInstance()->get());
+        }
+
+        if ($rules === []) {
+            return;
+        }
+
+        $description = $analysis->type->description;
+        $merged = (new DataRulesSchemaMerger($this->openApiTransformer))->mergeRules($analysis->type, $rules, $analysis->isFile);
+
+        $analysis->type = $merged['type'];
+        if ($merged['type']->description !== $description) {
+            $analysis->addNote($merged['type']->description);
+        }
+        $analysis->forceRequired ??= $merged['required'];
+    }
+
+    protected function applyDeprecation(ReflectionProperty $property, AttributeAnalysis $analysis): void
+    {
+        $deprecation = $this->phpDoc->deprecation($property);
+
+        if ($deprecation === null) {
+            return;
+        }
+
+        // Older Scramble versions have no `deprecated` on a schema.
+        if (method_exists($analysis->type, 'deprecated')) {
+            $analysis->type->deprecated(true);
+        }
+
+        $analysis->addNote($deprecation === '' ? '' : "Deprecated: {$deprecation}");
     }
 
     /**
@@ -813,99 +917,6 @@ class LaravelDataReflector
         return $this->openApiTransformer->transform(
             $this->bypassTransformCacheForInput(new ScrambleObjectType($className)),
         );
-    }
-
-    /**
-     * The property's PHPDoc type: its own `@var`, or for a promoted property
-     * the constructor's `@param`. Parsed with a real PHPDoc parser (generics
-     * with spaces, multi-line array shapes), with class names resolved
-     * against the file of the class that declares the property.
-     */
-    protected function extractDocType(ReflectionProperty $property): ?TypeNode
-    {
-        $declaringClass = $property->getDeclaringClass();
-        $nameResolver = $this->nameResolverFor($declaringClass);
-
-        if ($doc = $property->getDocComment()) {
-            $varTags = PhpDoc::parse($doc, $nameResolver)->getVarTagValues();
-            if ($varTags !== []) {
-                return $varTags[0]->type;
-            }
-        }
-
-        if (! $property->isPromoted() || ! ($constructorDoc = $declaringClass->getConstructor()?->getDocComment())) {
-            return null;
-        }
-
-        foreach (PhpDoc::parse($constructorDoc, $nameResolver)->getParamTagValues() as $paramTag) {
-            if ($paramTag->parameterName === '$'.$property->getName()) {
-                return $paramTag->type;
-            }
-        }
-
-        return null;
-    }
-
-    protected function nameResolverFor(ReflectionClass $class): ?FileNameResolver
-    {
-        $file = $class->getFileName();
-
-        return $file ? FileNameResolver::createForFile($file) : null;
-    }
-
-    /**
-     * The property's own text, else what follows its `@var` type, else for a
-     * promoted property what follows the constructor's `@param`.
-     */
-    protected function extractDescription(ReflectionProperty $property): string
-    {
-        $doc = (string) $property->getDocComment();
-        $descriptions = [];
-
-        if ($doc !== '') {
-            $descriptions[] = $this->leadingText($doc);
-
-            foreach (PhpDoc::parse($doc)->getVarTagValues() as $varTag) {
-                $descriptions[] = $varTag->description;
-            }
-        }
-
-        $constructorDoc = $property->isPromoted()
-            ? (string) $property->getDeclaringClass()->getConstructor()?->getDocComment()
-            : '';
-
-        if ($constructorDoc !== '') {
-            foreach (PhpDoc::parse($constructorDoc)->getParamTagValues() as $paramTag) {
-                if ($paramTag->parameterName === '$'.$property->getName()) {
-                    $descriptions[] = $paramTag->description;
-                }
-            }
-        }
-
-        foreach ($descriptions as $description) {
-            $description = trim(preg_replace('/\s+/', ' ', $description) ?? '');
-            if ($description !== '') {
-                return $description;
-            }
-        }
-
-        return '';
-    }
-
-    protected function leadingText(string $doc): string
-    {
-
-        // Only the free text before the tags: a multi-line tag (an array
-        // shape, a long @example) continues on lines that don't start with `@`.
-        $text = [];
-        foreach (PhpDoc::parse($doc)->children as $child) {
-            if (! $child instanceof PhpDocTextNode) {
-                break;
-            }
-            $text[] = trim((string) $child);
-        }
-
-        return implode(' ', $text);
     }
 
     /**

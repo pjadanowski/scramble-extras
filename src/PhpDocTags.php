@@ -13,7 +13,8 @@ class PhpDocTags
      */
     public static function values(string $doc, string $tag): array
     {
-        if (! preg_match_all('/@'.preg_quote($tag, '/').'[ \t]+([^\r\n]+)/', $doc, $matches)) {
+        // Not the end of an e-mail address in the text: `me@example com`.
+        if (! preg_match_all('/(?<![^\s*])@'.preg_quote($tag, '/').'[ \t]+([^\r\n]+)/', $doc, $matches)) {
             return [];
         }
 

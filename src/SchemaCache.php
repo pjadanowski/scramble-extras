@@ -31,7 +31,7 @@ class SchemaCache
     /**
      * Bump when the cached array shape produced by this package changes.
      */
-    private const FORMAT_VERSION = 4;
+    private const FORMAT_VERSION = 5;
 
     /** @var array<string, array{fingerprint: string, deps: array<string, string>, array: array<string, mixed>}>|null */
     private ?array $entries = null;

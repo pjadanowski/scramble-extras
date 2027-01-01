@@ -28,6 +28,8 @@ use Spatie\LaravelData\Support\Partials\PartialType;
  */
 class LaravelDataPartialsParametersExtension extends OperationExtension
 {
+    use FindsQueryParameters;
+
     /**
      * Attribute on a type turned into a response with ->toResponse(). Other
      * JSON responses holding Data (response()->json($data)) don't read these
@@ -157,15 +159,9 @@ class LaravelDataPartialsParametersExtension extends OperationExtension
      */
     protected function addParameter(Operation $operation, string $name, array $names): void
     {
-        if ($names === []) {
+        // #[QueryParameter], or the query builder's own `include`, wins.
+        if ($names === [] || $this->hasQueryParameter($operation, $name)) {
             return;
-        }
-
-        // #[QueryParameter], or the query builder's own `include`.
-        foreach ($operation->parameters as $existing) {
-            if ($existing instanceof Parameter && $existing->in === 'query' && $existing->name === $name) {
-                return;
-            }
         }
 
         $operation->addParameters([

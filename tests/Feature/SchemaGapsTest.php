@@ -101,7 +101,7 @@ class SchemaGapsTest extends TestCase
         yield 'numbers in a string' => ['level', $string + ['enum' => ['1', '2']]];
         yield 'escaped literals' => ['code', $string + ['pattern' => '^(ORD-|#x|a\\.b)']];
         yield 'needless regex escapes' => ['postcode', $string + ['pattern' => '^\\d{2}-[\\d\\-@]+$']];
-        yield 'two patterns' => ['twoPatterns', $string + ['pattern' => '^[A-Za-z]+$', 'description' => 'Must also match pattern `^(a)`.']];
+        yield 'two patterns' => ['twoPatterns', $string + ['pattern' => '^[\\p{L}\\p{M}]+$', 'description' => 'Must also match pattern `^(a)`.']];
         yield 'password' => ['password', $string + ['format' => 'password', 'minLength' => 10, 'description' => 'Must contain: numbers.']];
         yield 'default password length' => ['defaultPassword', $string + ['format' => 'password', 'minLength' => 12]];
         yield 'longer than' => ['longer', $string + ['minLength' => 4]];

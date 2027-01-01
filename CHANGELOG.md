@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`#[Rule('min:3|max:9')]`**: plain Laravel rules in this attribute were
+  ignored; request schemas now have their constraints and required-ness.
+- `@deprecated` on a `Data` property marks the field or query parameter as
+  deprecated, with its text in the description (the flag on a schema needs a
+  Scramble version that supports it).
+- Query builder lists that depend on a condition (`$admin ? [...] : [...]`,
+  `match`) are read, with the entries of every branch.
+- `AllowedFilter::...->default([...])` with several values is documented.
+- **Query builder lists returned by a method** (`$this->filters()`,
+  `self::filters()`, `OtherClass::filters()`) or declared in a property
+  (`$this->sorts`) are read.
+- A `@property` tag on a `Data` class gives a property its type and
+  description, as it does for laravel-data.
+
+### Changed
+- `#[Alpha]`, `#[AlphaDash]` and `#[AlphaNumeric]` patterns accept letters of
+  any alphabet (`\p{L}`), like Laravel's rules do. The documented pattern
+  rejected valid values such as `Łódź`.
+
+### Fixed
+- **A digit count too big for an integer** (`#[MaxDigits(19)]`,
+  `#[Digits(26)]` on an `int`) removed the whole request body from the
+  document.
+- `allowedFields('posts.comments.id')` is documented as
+  `fields[posts.comments]`, the name the query builder reads, not
+  `fields[posts]`.
+- With `query-builder.parameters.filter` set to `null`, filters are documented
+  at the top level (`?name=`), where the query builder reads them.
+- Virtual properties (PHP 8.4 hooks) are left out of requests, like
+  `#[Computed]` ones.
+- **Dotted input names**: `#[MapInputName('address.city')]` is documented as
+  a nested object (`address[city]` in a query string), where laravel-data
+  reads it, not as a field called `address.city`.
+- `#[ArrayType]` on a nested `Data` or an `array<string, ...>` no longer turns
+  it into a list of strings, and `#[StringType]` / `#[IntegerType]` on an enum
+  no longer drop the enum.
+- `#[Date]` on a date object no longer documents a plain `date` in requests:
+  the cast only reads its own format (`date-time` by default).
+- A variable changed inside an `if` has the query builder entries of every
+  branch, not only of the last one, and the model is found through a query
+  that is refined first (`$query = $query->where(...)`).
+- `@example` and `@default` are only read as tags, not at the end of a word
+  (`me@example com`).
+- `config('data.date_format')` is no longer documented for a date with a
+  custom `#[WithCastAndTransformer]`.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

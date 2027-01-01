@@ -211,6 +211,8 @@ class LaravelDataParametersExtractor implements ParameterExtractor
                 $type->setDescription('');
             }
 
+            $parameter->deprecated = $type->deprecated ?? false;
+
             // The name is final: Scramble would add another [] to a list.
             if (method_exists($parameter, 'setAttribute')) {
                 $parameter->setAttribute('isFlat', true);

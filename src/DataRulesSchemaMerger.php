@@ -10,7 +10,10 @@ use Dedoc\Scramble\Support\Generator\Types\UnknownType as OpenApiUnknownType;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
 use Dedoc\Scramble\Support\OperationExtensions\ParameterExtractor\FormRequestParametersExtractor;
 use Dedoc\Scramble\Support\OperationExtensions\RulesExtractor\DeepParametersMerger;
+use Dedoc\Scramble\Support\OperationExtensions\RulesExtractor\RulesToParameters;
 use Dedoc\Scramble\Support\RouteInfo;
+use Illuminate\Support\Arr;
+use Spatie\LaravelData\Attributes\Validation\StringValidationAttribute;
 use Throwable;
 
 /**
@@ -42,6 +45,69 @@ class DataRulesSchemaMerger
         if ($rules !== null) {
             $this->mergeObject($schema, $rules);
         }
+    }
+
+    /**
+     * Folds plain Laravel rules into the schema of one property. `required`
+     * is null when the rules don't decide it.
+     *
+     * @param  array<mixed>  $rules
+     * @return array{type: OpenApiType, required: bool|null}
+     */
+    public function mergeRules(OpenApiType $type, array $rules, bool $isFile = false): array
+    {
+        $rules = $this->normalizeRules($rules);
+
+        // What laravel-data infers from the property's type: `min` is a
+        // length on a string and a value on a number.
+        $typeRule = $isFile ? 'file' : match ($type->type) {
+            'integer', 'string', 'array', 'boolean' => $type->type,
+            'number' => 'numeric',
+            default => null,
+        };
+
+        try {
+            $parameters = (new RulesToParameters(
+                ['value' => $typeRule === null ? $rules : [$typeRule, ...$rules]],
+                [],
+                $this->openApiTransformer,
+                'body',
+            ))->mergeDotNotatedKeys(false)->handle();
+        } catch (Throwable) {
+            // A rule that can't be read outside a request.
+            $parameters = [];
+        }
+
+        $schema = ($parameters[0] ?? null)?->schema;
+
+        return [
+            'type' => $schema instanceof Schema ? $this->mergeType($type, $schema->type) : $type,
+            'required' => match (true) {
+                in_array('sometimes', $rules, true) => false,
+                in_array('required', $rules, true) => true,
+                default => null,
+            },
+        ];
+    }
+
+    /**
+     * @param  array<mixed>  $rules
+     * @return list<mixed>
+     */
+    protected function normalizeRules(array $rules): array
+    {
+        $normalized = [];
+
+        foreach (Arr::flatten($rules) as $rule) {
+            if ($rule instanceof StringValidationAttribute) { // #[Rule(new Min(3))]
+                $rule = (string) $rule;
+            }
+
+            // Like laravel-data: a regex may contain the separator itself.
+            array_push($normalized, ...(is_string($rule) && ! str_contains($rule, 'regex:') ? explode('|', $rule) : [$rule]));
+        }
+
+        return $normalized;
     }
 
     protected function rulesSchema(string $dataClass, RouteInfo $routeInfo): ?OpenApiObjectType

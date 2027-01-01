@@ -114,7 +114,7 @@ class SchemaAttributeApplierTest extends TestCase
     {
         $array = $this->analyze('slug', new StringType)->type->toArray();
 
-        $this->assertSame('^[A-Za-z0-9_-]+$', $array['pattern'] ?? null);
+        $this->assertSame('^[\\p{L}\\p{M}\\p{N}_-]+$', $array['pattern'] ?? null);
     }
 
     #[Test]

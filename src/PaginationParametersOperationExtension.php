@@ -17,7 +17,6 @@ use Dedoc\Scramble\Support\Type\Union;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Str;
 use Spatie\LaravelData\Contracts\BaseData;
 use Spatie\LaravelData\Contracts\BaseDataCollectable;
 use Spatie\LaravelData\CursorPaginatedDataCollection;
@@ -35,6 +34,8 @@ use Spatie\LaravelData\PaginatedDataCollection;
  */
 class PaginationParametersOperationExtension extends OperationExtension
 {
+    use FindsQueryParameters;
+
     public function handle(Operation $operation, RouteInfo $routeInfo): void
     {
         if (strtolower($operation->method) !== 'get') {
@@ -98,11 +99,8 @@ class PaginationParametersOperationExtension extends OperationExtension
         // jsonPaginate()'s page[number] is under a configurable name.
         $jsonPaginate = config('json-api-paginate.pagination_parameter') ?? 'page';
 
-        foreach ($operation->parameters as $existing) {
-            if ($existing instanceof Parameter && $existing->in === 'query'
-                && ($existing->name === $name || Str::startsWith($existing->name, [$name.'[', $jsonPaginate.'[']))) {
-                return;
-            }
+        if ($this->hasQueryParameter($operation, $name, startingWith: [$name.'[', $jsonPaginate.'['])) {
+            return;
         }
 
         $operation->addParameters([

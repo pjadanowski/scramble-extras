@@ -14,6 +14,7 @@ use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\RouteInfo;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\NodeTraverser;
 use ReflectionClass;
@@ -39,6 +40,8 @@ use Throwable;
  */
 class QueryBuilderOperationExtension extends OperationExtension
 {
+    use FindsQueryParameters;
+
     /**
      * Upper bound on the methods walked per route, so a large call graph
      * can't make generation crawl.
@@ -73,23 +76,12 @@ class QueryBuilderOperationExtension extends OperationExtension
         // derived here, so it wins instead of being listed twice.
         $params = array_values(array_filter(
             $this->buildParameters($finder),
-            fn (Parameter $new) => ! $this->isDocumented($operation, $new),
+            fn (Parameter $new) => ! $this->hasQueryParameter($operation, $new->name),
         ));
 
         if ($params !== []) {
             $operation->addParameters($params);
         }
-    }
-
-    protected function isDocumented(Operation $operation, Parameter $parameter): bool
-    {
-        foreach ($operation->parameters as $existing) {
-            if ($existing instanceof Parameter && $existing->name === $parameter->name && $existing->in === $parameter->in) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -211,6 +203,17 @@ class QueryBuilderOperationExtension extends OperationExtension
     }
 
     /**
+     * With the filter parameter set to null, the query builder reads filters
+     * from the top level: `?name=` instead of `?filter[name]=`.
+     */
+    protected function filterName(string $filter): string
+    {
+        $isTopLevel = config()->has('query-builder.parameters.filter') && config('query-builder.parameters.filter') === null;
+
+        return $isTopLevel ? $filter : $this->parameterName('filter')."[{$filter}]";
+    }
+
+    /**
      * @param  array<int, string>  $values
      */
     protected function listDescription(array $values): string
@@ -287,7 +290,7 @@ class QueryBuilderOperationExtension extends OperationExtension
         }
 
         $parameter = $this->queryParameter(
-            $this->parameterName('filter')."[{$filter['name']}]",
+            $this->filterName($filter['name']),
             $this->describeFilter($filter),
             $type,
         );
@@ -431,6 +434,9 @@ class QueryBuilderOperationExtension extends OperationExtension
     }
 
     /**
+     * The last part is the field, the rest its resource: `posts.comments.id`
+     * is asked for with `fields[posts.comments]=id`.
+     *
      * @param  array<int, string>  $fields
      * @return array<string, array<int, string>>
      */
@@ -438,12 +444,8 @@ class QueryBuilderOperationExtension extends OperationExtension
     {
         $groups = [];
         foreach ($fields as $field) {
-            if (str_contains($field, '.')) {
-                [$resource, $rest] = explode('.', $field, 2);
-                $groups[$resource][] = $rest;
-            } else {
-                $groups['_root'][] = $field;
-            }
+            $resource = str_contains($field, '.') ? Str::beforeLast($field, '.') : '_root';
+            $groups[$resource][] = Str::afterLast($field, '.');
         }
 
         return $groups;

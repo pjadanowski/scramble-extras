@@ -2,6 +2,7 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
+use Dedoc\Scramble\Support\Generator\Reference;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\BooleanType as OpenApiBooleanType;
 use Dedoc\Scramble\Support\Generator\Types\IntegerType as OpenApiIntegerType;
@@ -168,11 +169,12 @@ class SchemaAttributeApplier
             V\MaxDigits::class => $this->applyMaxDigits($a, $args[0] ?? null),
 
             // --- Patterns ---------------------------------------------------
+            // The alpha rules accept letters of any alphabet.
             V\Regex::class => $this->applyRegex($a, $args[0] ?? null),
             V\NotRegex::class => $a->addNote('Must not match pattern '.$this->stringify($args[0] ?? null)),
-            V\Alpha::class => $this->applyPattern($a, '^[A-Za-z]+$'),
-            V\AlphaDash::class => $this->applyPattern($a, '^[A-Za-z0-9_-]+$'),
-            V\AlphaNumeric::class => $this->applyPattern($a, '^[A-Za-z0-9]+$'),
+            V\Alpha::class => $this->applyPattern($a, '^[\\p{L}\\p{M}]+$'),
+            V\AlphaDash::class => $this->applyPattern($a, '^[\\p{L}\\p{M}\\p{N}_-]+$'),
+            V\AlphaNumeric::class => $this->applyPattern($a, '^[\\p{L}\\p{M}\\p{N}]+$'),
             V\Lowercase::class => $this->applyPattern($a, '^[^A-Z]*$'),
             V\Uppercase::class => $this->applyPattern($a, '^[^a-z]*$'),
             V\StartsWith::class => $this->applyPattern($a, '^('.$this->joinAlternatives(Arr::flatten($args)).')'),
@@ -514,8 +516,8 @@ class SchemaAttributeApplier
         $max = (int) $max;
 
         if ($this->isInteger($a->type)) {
-            $a->type->setMin($this->smallestWithDigits($min));
-            $a->type->setMax($this->largestWithDigits($max));
+            $this->applyMinDigits($a, $min);
+            $this->applyMaxDigits($a, $max);
 
             return;
         }
@@ -535,7 +537,7 @@ class SchemaAttributeApplier
         }
 
         if ($this->isInteger($a->type)) {
-            $a->type->setMin($this->smallestWithDigits((int) $count));
+            $a->type->setMin($this->smallestWithDigits((int) $count) ?? $a->type->min);
         } elseif ($a->type instanceof OpenApiStringType) {
             $a->type->setMin((int) $count);
         }
@@ -548,7 +550,7 @@ class SchemaAttributeApplier
         }
 
         if ($this->isInteger($a->type)) {
-            $a->type->setMax($this->largestWithDigits((int) $count));
+            $a->type->setMax($this->largestWithDigits((int) $count) ?? $a->type->max);
         } elseif ($a->type instanceof OpenApiStringType) {
             $a->type->setMax((int) $count);
         }
@@ -564,14 +566,22 @@ class SchemaAttributeApplier
             || ($type instanceof OpenApiNumberType && $type->type === 'integer');
     }
 
-    protected function smallestWithDigits(int $digits): int
+    /**
+     * Null when the number doesn't fit in an integer, which then can't break
+     * the bound either.
+     */
+    protected function smallestWithDigits(int $digits): ?int
     {
-        return $digits <= 1 ? 0 : 10 ** ($digits - 1);
+        $smallest = $digits <= 1 ? 0 : 10 ** ($digits - 1);
+
+        return is_int($smallest) ? $smallest : null;
     }
 
-    protected function largestWithDigits(int $digits): int
+    protected function largestWithDigits(int $digits): ?int
     {
-        return 10 ** max($digits, 1) - 1;
+        $next = 10 ** max($digits, 1);
+
+        return is_int($next) ? $next - 1 : null;
     }
 
     protected function isFileProperty(ReflectionProperty $property): bool
@@ -698,11 +708,16 @@ class SchemaAttributeApplier
     }
 
     /**
+     * The rule never knows more than an enum or a Data class does, and to
+     * Laravel's `array` an object is an array too.
+     *
      * @param  class-string<OpenApiType>  $targetClass
      */
     protected function ensureType(AttributeAnalysis $a, string $targetClass): void
     {
-        if ($a->type instanceof $targetClass) {
+        if ($a->type instanceof $targetClass
+            || $a->type instanceof Reference
+            || ($a->type instanceof OpenApiObjectType && $targetClass === OpenApiArrayType::class)) {
             return;
         }
 
