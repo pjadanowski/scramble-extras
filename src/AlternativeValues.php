@@ -7,7 +7,7 @@ use PhpParser\Node\Expr;
 
 /**
  * What a variable can hold after an `if`, as one expression: the entries its
- * branches leave in it (see QueryBuilderUsageVisitor::mergeVariables()).
+ * branches leave in it (see TracksVariables::mergeVariables()).
  */
 class AlternativeValues extends Expr
 {

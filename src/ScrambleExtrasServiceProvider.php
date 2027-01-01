@@ -47,7 +47,21 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
             __DIR__.'/../config/scramble-extras.php' => $this->app->configPath('scramble-extras.php'),
         ], 'scramble-extras-config');
 
-        $extensions = [
+        $this->registerExtensions();
+        $this->registerParameterExtractors();
+        $this->registerOperationTransformers();
+        $this->registerRouteMethods();
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                ClearSchemaCacheCommand::class,
+            ]);
+        }
+    }
+
+    private function registerExtensions(): void
+    {
+        Scramble::registerExtensions([
             LaravelDataTypeToSchemaExtension::class,
             PaginatedDataCollectionTypeToSchemaExtension::class,
             CursorPaginatedDataCollectionTypeToSchemaExtension::class,
@@ -56,10 +70,11 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
             LaravelDataReturnTypeExtension::class,
             LaravelDataFactoryMethodReturnTypeExtension::class,
             LaravelDataResponseMethodReturnTypeExtension::class,
-        ];
+        ]);
+    }
 
-        Scramble::registerExtensions($extensions);
-
+    private function registerParameterExtractors(): void
+    {
         // Scramble takes any class with a rules() method for a form request,
         // so a Data class with rules() got a second, rules-only request body
         // (an allOf with a stray component). LaravelDataParametersExtractor
@@ -72,7 +87,10 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
         Scramble::configure()->withParametersExtractors(function (ParametersExtractors $extractors) {
             $extractors->prepend(LaravelDataParametersExtractor::class);
         });
+    }
 
+    private function registerOperationTransformers(): void
+    {
         Scramble::configure()->withOperationTransformers(function (OperationTransformers $transformers) {
             $transformers->prepend(LaravelDataValidationExceptionExtension::class);
             $transformers->append(LaravelDataResponseStatusExtension::class);
@@ -98,7 +116,10 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
             // After the query builder too: both read `include`.
             $transformers->append(LaravelDataPartialsParametersExtension::class);
         });
+    }
 
+    private function registerRouteMethods(): void
+    {
         // resolveOperationMethodsUsing() doesn't exist before dedoc/scramble
         // ~0.13.2x (it's still on the single-operation-per-route Generator on
         // this package's ^0.13.0 floor, with no configurable resolver at all -
@@ -109,12 +130,6 @@ class ScrambleExtrasServiceProvider extends ServiceProvider
             && method_exists(Scramble::configure(), 'resolveOperationMethodsUsing')
         ) {
             Scramble::configure()->resolveOperationMethodsUsing(RouteMethodsResolver::resolve(...));
-        }
-
-        if ($this->app->runningInConsole()) {
-            $this->commands([
-                ClearSchemaCacheCommand::class,
-            ]);
         }
     }
 }

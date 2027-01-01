@@ -2,9 +2,8 @@
 
 namespace PawelJadanowski\ScrambleExtras\Tests\Unit;
 
-use Dedoc\Scramble\Support\Generator\Components;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
-use PawelJadanowski\ScrambleExtras\LaravelDataReflector;
+use PawelJadanowski\ScrambleExtras\CachedOutputSchemas;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\BaseInheritedData;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\EnumCaseData;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\HasNoteField;
@@ -39,7 +38,7 @@ class SchemaFingerprintTest extends TestCase
     #[DataProvider('sources')]
     public function fingerprint_changes_when_a_source_file_changes(string $source, string $dataClass = InheritedData::class): void
     {
-        $reflector = new class($this->createStub(TypeTransformer::class), new Components) extends LaravelDataReflector
+        $schemas = new class($this->createStub(TypeTransformer::class)) extends CachedOutputSchemas
         {
             public function fingerprintOf(string $class): string
             {
@@ -49,13 +48,13 @@ class SchemaFingerprintTest extends TestCase
 
         $file = (new ReflectionClass($source))->getFileName();
         $originalMtime = filemtime($file);
-        $before = $reflector->fingerprintOf($dataClass);
+        $before = $schemas->fingerprintOf($dataClass);
 
         try {
             touch($file, $originalMtime + 60);
             clearstatcache(true, $file);
 
-            $this->assertNotSame($before, $reflector->fingerprintOf($dataClass));
+            $this->assertNotSame($before, $schemas->fingerprintOf($dataClass));
         } finally {
             touch($file, $originalMtime);
             clearstatcache(true, $file);
@@ -77,7 +76,7 @@ class SchemaFingerprintTest extends TestCase
     #[DataProvider('configs')]
     public function fingerprint_changes_when_a_config_it_depends_on_changes(string $key, mixed $value): void
     {
-        $reflector = new class($this->createStub(TypeTransformer::class), new Components) extends LaravelDataReflector
+        $schemas = new class($this->createStub(TypeTransformer::class)) extends CachedOutputSchemas
         {
             public function fingerprintOf(string $class): string
             {
@@ -85,9 +84,9 @@ class SchemaFingerprintTest extends TestCase
             }
         };
 
-        $before = $reflector->fingerprintOf(InheritedData::class);
+        $before = $schemas->fingerprintOf(InheritedData::class);
         config([$key => $value]);
 
-        $this->assertNotSame($before, $reflector->fingerprintOf(InheritedData::class));
+        $this->assertNotSame($before, $schemas->fingerprintOf(InheritedData::class));
     }
 }

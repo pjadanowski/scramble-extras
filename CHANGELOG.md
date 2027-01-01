@@ -22,7 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `@property` tag on a `Data` class gives a property its type and
   description, as it does for laravel-data.
 
+- The field `#[Confirmed]` (or a `confirmed` rule) compares with, such as
+  `password_confirmation`, is part of the request: without it the request is
+  rejected.
+- `#[Min]`, `#[Max]` and `#[Size]` on a map are described as its number of
+  entries.
+
 ### Changed
+- The large internal classes are split into smaller ones. Protected methods of
+  `LaravelDataReflector`, `SchemaAttributeApplier`, `QueryBuilderUsageVisitor`
+  and `QueryBuilderOperationExtension` moved, which matters only to code that
+  extends them.
+- PHPDoc comments are parsed once per schema instead of once per property.
 - `#[Alpha]`, `#[AlphaDash]` and `#[AlphaNumeric]` patterns accept letters of
   any alphabet (`\p{L}`), like Laravel's rules do. The documented pattern
   rejected valid values such as `Łódź`.
@@ -49,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A variable changed inside an `if` has the query builder entries of every
   branch, not only of the last one, and the model is found through a query
   that is refined first (`$query = $query->where(...)`).
+- A property with a default value is never required in a request, not even with
+  `#[Required]` or `#[Present]`: laravel-data doesn't validate it when it is
+  left out.
+- `#[Required]` on a nullable property no longer documents `null` as accepted.
+- A `date` rule no longer adds `format: date-time` to a date the cast reads in
+  another format.
 - `@example` and `@default` are only read as tags, not at the end of a word
   (`me@example com`).
 - `config('data.date_format')` is no longer documented for a date with a

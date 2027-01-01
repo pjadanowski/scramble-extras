@@ -24,7 +24,8 @@ use Throwable;
  * stays the source of truth for the shape (names, types, nullability); rules
  * only fill in constraints the property doesn't have yet (length, range,
  * enum, pattern, format, ...) and mark properties they require. Rule keys
- * that aren't properties are ignored, since they never reach the Data object.
+ * that aren't properties are ignored, since they never reach the Data object,
+ * except for the field `confirmed` compares with.
  */
 class DataRulesSchemaMerger
 {
@@ -51,13 +52,11 @@ class DataRulesSchemaMerger
      * Folds plain Laravel rules into the schema of one property. `required`
      * is null when the rules don't decide it.
      *
-     * @param  array<mixed>  $rules
+     * @param  list<mixed>  $rules  see normalizeRules()
      * @return array{type: OpenApiType, required: bool|null}
      */
     public function mergeRules(OpenApiType $type, array $rules, bool $isFile = false): array
     {
-        $rules = $this->normalizeRules($rules);
-
         // What laravel-data infers from the property's type: `min` is a
         // length on a string and a value on a number.
         $typeRule = $isFile ? 'file' : match ($type->type) {
@@ -91,10 +90,13 @@ class DataRulesSchemaMerger
     }
 
     /**
+     * Rules given as strings (`min:3|max:9`), lists or attributes, as a list
+     * of single rules.
+     *
      * @param  array<mixed>  $rules
      * @return list<mixed>
      */
-    protected function normalizeRules(array $rules): array
+    public static function normalizeRules(array $rules): array
     {
         $normalized = [];
 
@@ -148,6 +150,15 @@ class DataRulesSchemaMerger
             $property = $target->hasProperty($name) ? $target->getProperty($name) : null;
 
             if ($property === null) {
+                // The `confirmed` rule needs this field in the request.
+                if (str_ends_with($name, '_confirmation') && $target->hasProperty(substr($name, 0, -strlen('_confirmation')))) {
+                    $confirmed = substr($name, 0, -strlen('_confirmation'));
+                    $target->addProperty($name, $ruleType->setDescription("Must equal field {$confirmed}."));
+                    if (in_array($confirmed, [...$target->required, ...$rules->required], true)) {
+                        $target->addRequired([$name]);
+                    }
+                }
+
                 continue;
             }
 
@@ -182,7 +193,8 @@ class DataRulesSchemaMerger
 
         foreach (self::CONSTRAINTS as $field) {
             if (property_exists($target, $field) && property_exists($rules, $field)
-                && $this->isEmpty($target->{$field}) && ! $this->isEmpty($rules->{$field})) {
+                && $this->isEmpty($target->{$field}) && ! $this->isEmpty($rules->{$field})
+                && ! ($field === 'format' && str_contains($target->description, DateFormats::NOTE))) {
                 $target->{$field} = $rules->{$field};
             }
         }

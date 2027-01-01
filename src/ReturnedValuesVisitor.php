@@ -13,9 +13,9 @@ use PhpParser\NodeVisitor;
  * Walks a method that returns a query builder list, and collects what its
  * return statements return with the variables each of them can refer to.
  */
-class ReturnedValuesVisitor extends QueryBuilderUsageVisitor
+class ReturnedValuesVisitor extends LocalValuesVisitor
 {
-    /** @var list<array{0: Expr, 1: array<string, mixed>}> */
+    /** @var list<array{0: Expr, 1: Node, 2: array<string, mixed>}> */
     public array $returned = [];
 
     /**
@@ -44,7 +44,7 @@ class ReturnedValuesVisitor extends QueryBuilderUsageVisitor
         $this->trackVariables($node);
 
         if ($node instanceof Return_ && $node->expr !== null) {
-            $this->returned[] = [$node->expr, $this->variables];
+            $this->returned[] = [$node->expr, $node->expr, $this->variables];
         }
 
         return null;

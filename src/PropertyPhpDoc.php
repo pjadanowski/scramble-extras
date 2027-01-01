@@ -2,15 +2,16 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
-use Dedoc\Scramble\Infer\Services\FileNameResolver;
 use Dedoc\Scramble\PhpDoc\PhpDocTypeWalker;
 use Dedoc\Scramble\PhpDoc\ResolveFqnPhpDocTypeVisitor;
 use Dedoc\Scramble\Support\PhpDoc;
 use PHPStan\PhpDocParser\Ast\PhpDoc\ParamTagValueNode;
+use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocNode;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PhpDocTextNode;
 use PHPStan\PhpDocParser\Ast\PhpDoc\PropertyTagValueNode;
 use PHPStan\PhpDocParser\Ast\PhpDoc\VarTagValueNode;
 use PHPStan\PhpDocParser\Ast\Type\TypeNode;
+use ReflectionClass;
 use ReflectionProperty;
 
 /**
@@ -20,6 +21,9 @@ use ReflectionProperty;
  */
 class PropertyPhpDoc
 {
+    /** @var array<string, PhpDocNode> */
+    private array $parsed = [];
+
     /**
      * The property's PHPDoc type. Parsed with a real PHPDoc parser (generics
      * with spaces, multi-line array shapes), with class names resolved
@@ -38,7 +42,7 @@ class PropertyPhpDoc
         $doc = (string) $property->getDocComment();
 
         $descriptions = [
-            $doc === '' ? '' : $this->leadingText($doc),
+            $doc === '' ? '' : $this->leadingText($this->parse($doc, $property->getDeclaringClass())),
             ...array_map(
                 fn (VarTagValueNode|ParamTagValueNode|PropertyTagValueNode $tag) => $tag->description,
                 $this->tags($property),
@@ -64,17 +68,14 @@ class PropertyPhpDoc
     {
         $class = $property->getDeclaringClass();
         $name = '$'.$property->getName();
-        $file = $class->getFileName();
-        $nameResolver = $file ? FileNameResolver::createForFile($file) : null;
-
         $tags = [];
 
         if ($doc = $property->getDocComment()) {
-            array_push($tags, ...array_values(PhpDoc::parse($doc, $nameResolver)->getVarTagValues()));
+            array_push($tags, ...array_values($this->parse($doc, $class)->getVarTagValues()));
         }
 
         if ($property->isPromoted() && ($doc = $class->getConstructor()?->getDocComment())) {
-            foreach (PhpDoc::parse($doc, $nameResolver)->getParamTagValues() as $tag) {
+            foreach ($this->parse($doc, $class)->getParamTagValues() as $tag) {
                 if ($tag->parameterName === $name) {
                     $tags[] = $tag;
                 }
@@ -82,13 +83,8 @@ class PropertyPhpDoc
         }
 
         if ($doc = $class->getDocComment()) {
-            foreach (PhpDoc::parse($doc)->getPropertyTagValues() as $tag) {
+            foreach ($this->parse($doc, $class)->getPropertyTagValues() as $tag) {
                 if ($tag->propertyName === $name) {
-                    // Older Scramble versions don't resolve names in this tag.
-                    if ($nameResolver !== null) {
-                        PhpDocTypeWalker::traverse($tag->type, [new ResolveFqnPhpDocTypeVisitor($nameResolver)]);
-                    }
-
                     $tags[] = $tag;
                 }
             }
@@ -97,17 +93,44 @@ class PropertyPhpDoc
         return $tags;
     }
 
+    /**
+     * The comments of a class and its constructor describe many properties, so
+     * each comment is parsed once.
+     *
+     * @param  ReflectionClass<object>  $class  the class it is written in
+     */
+    private function parse(string $doc, ReflectionClass $class): PhpDocNode
+    {
+        $key = $class->getName().$doc;
+
+        if (isset($this->parsed[$key])) {
+            return $this->parsed[$key];
+        }
+
+        $nameResolver = ClassMembers::nameResolver($class->getName());
+        $node = PhpDoc::parse($doc, $nameResolver);
+
+        if ($nameResolver !== null) {
+            // Older Scramble versions don't resolve names in this tag.
+            foreach ($node->getPropertyTagValues() as $tag) {
+                PhpDocTypeWalker::traverse($tag->type, [new ResolveFqnPhpDocTypeVisitor($nameResolver)]);
+            }
+        }
+
+        return $this->parsed[$key] = $node;
+    }
+
     private function singleLine(string $text): string
     {
         return trim(preg_replace('/\s+/', ' ', $text) ?? '');
     }
 
-    private function leadingText(string $doc): string
+    private function leadingText(PhpDocNode $doc): string
     {
         // Only the free text before the tags: a multi-line tag (an array
         // shape, a long @example) continues on lines that don't start with `@`.
         $text = [];
-        foreach (PhpDoc::parse($doc)->children as $child) {
+        foreach ($doc->children as $child) {
             if (! $child instanceof PhpDocTextNode) {
                 break;
             }
@@ -124,7 +147,7 @@ class PropertyPhpDoc
     public function deprecation(ReflectionProperty $property): ?string
     {
         $doc = (string) $property->getDocComment();
-        $tag = $doc === '' ? null : (array_values(PhpDoc::parse($doc)->getDeprecatedTagValues())[0] ?? null);
+        $tag = $doc === '' ? null : (array_values($this->parse($doc, $property->getDeclaringClass())->getDeprecatedTagValues())[0] ?? null);
 
         return $tag === null ? null : $this->singleLine($tag->description);
     }

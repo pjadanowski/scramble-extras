@@ -36,7 +36,8 @@ class DefaultValuesTest extends TestCase
             'body' => 'x',
             'nothing' => 'none',
             'date' => 'none',
-            'mandatory' => 'none',
+            // Left out, it isn't even validated.
+            'mandatory' => 3,
         ], array_diff_key($defaults, ['inherited' => 1]));
         $this->assertSame('kept', $defaults['inherited']);
         $this->assertSame(7, $body['nested']['properties']['level']['default']);
