@@ -3,19 +3,28 @@
 namespace PawelJadanowski\ScrambleExtras;
 
 use PhpParser\Node;
+use PhpParser\Node\Arg;
 use PhpParser\Node\ArrayItem;
+use PhpParser\Node\ClosureUse;
 use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ArrayDimFetch;
+use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\Closure;
+use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\Variable;
+use PhpParser\Node\FunctionLike;
+use PhpParser\Node\Name;
+use PhpParser\Node\Param;
+use PhpParser\Node\Stmt\Case_;
 use PhpParser\Node\Stmt\Else_;
 use PhpParser\Node\Stmt\ElseIf_;
 use PhpParser\Node\Stmt\If_;
-use PhpParser\Node\Stmt\Return_;
+use PhpParser\Node\Stmt\Switch_;
 
 /**
  * Keeps what the local variables hold while a method body is walked, with every
- * branch of an `if` taken into account.
+ * branch of an `if` or `switch` taken into account.
  */
 trait TracksVariables
 {
@@ -29,76 +38,121 @@ trait TracksVariables
     protected array $variables = [];
 
     /**
-     * The if statements being walked, outermost first: the variables before
-     * it, and after each of its branches that goes on.
+     * The if and switch statements being walked, outermost first.
      *
-     * @var list<array{node: If_, before: array<string, mixed>, after: list<array<string, mixed>>, inFirstBranch: bool}>
+     * @var list<Branches>
      */
-    protected array $conditions = [];
+    protected array $branches = [];
+
+    /**
+     * The variables around the closures being walked, outermost first.
+     *
+     * @var list<array<string, mixed>>
+     */
+    protected array $outerVariables = [];
 
     protected function trackVariables(Node $node): void
     {
-        if ($node instanceof Assign) {
-            $this->rememberVariable($node);
-        }
-
-        if ($node instanceof If_) {
-            $this->conditions[] = ['node' => $node, 'before' => $this->variables, 'after' => [], 'inFirstBranch' => true];
-        } elseif ($node instanceof ElseIf_ || $node instanceof Else_) {
-            // The previous branch is over, this one starts from the same state.
-            $this->endFirstBranch();
-            $this->variables = end($this->conditions)['before'];
-        }
+        match (true) {
+            $node instanceof Assign => $this->rememberVariable($node),
+            $node instanceof FuncCall => $this->rememberPush($node),
+            $node instanceof FunctionLike => $this->enterFunction($node),
+            $node instanceof If_ => $this->branches[] = new Branches($this->variables, $node->stmts),
+            $node instanceof Switch_ => $this->branches[] = new Branches($this->variables),
+            $node instanceof ElseIf_, $node instanceof Else_, $node instanceof Case_ => $this->enterBranch(),
+            default => null,
+        };
     }
 
     public function leaveNode(Node $node)
     {
-        if ($node instanceof ElseIf_ || $node instanceof Else_) {
-            $this->endBranch($node->stmts);
-        }
-
-        if ($node instanceof If_) {
-            $this->endFirstBranch();
-            $condition = array_pop($this->conditions);
-            $outcomes = $condition['after'];
-
-            if ($node->else === null) {
-                array_unshift($outcomes, $condition['before']);
-            }
-
-            $this->variables = $this->mergeVariables($outcomes, $condition['before']);
-        }
+        match (true) {
+            $node instanceof FunctionLike => $this->leaveFunction($node),
+            $node instanceof ElseIf_, $node instanceof Else_ => end($this->branches)->end($node->stmts, $this->variables),
+            $node instanceof Case_ => end($this->branches)->endCase($node->stmts, $this->variables),
+            $node instanceof If_ => $this->leaveBranches(isComplete: $node->else !== null),
+            $node instanceof Switch_ => $this->leaveBranches(isComplete: $this->hasDefault($node)),
+            default => null,
+        };
 
         return null;
     }
 
     /**
-     * The `if` itself has no node for its first branch.
+     * Every branch starts from the same state, and a `case` also from that of
+     * a previous one without a `break`.
      */
-    protected function endFirstBranch(): void
+    protected function enterBranch(): void
     {
-        $condition = count($this->conditions) - 1;
+        $branches = end($this->branches);
+        $branches->endFirst($this->variables);
 
-        if ($this->conditions[$condition]['inFirstBranch']) {
-            $this->conditions[$condition]['inFirstBranch'] = false;
-            $this->endBranch($this->conditions[$condition]['node']->stmts);
-        }
+        $this->variables = $branches->fallThrough === null
+            ? $branches->before
+            : $this->mergeVariables([$branches->before, $branches->fallThrough], $branches->before);
     }
 
     /**
-     * Keeps the variables of a branch, unless it leaves the method.
-     *
-     * @param  array<Node\Stmt>  $stmts
+     * @param  bool  $isComplete  whether one of the branches is always taken
      */
-    protected function endBranch(array $stmts): void
+    protected function leaveBranches(bool $isComplete): void
     {
-        $last = end($stmts);
-        $leaves = $last instanceof Return_
-            || ($last instanceof Node\Stmt\Expression && $last->expr instanceof Node\Expr\Throw_);
+        $branches = array_pop($this->branches);
+        $branches->endFirst($this->variables);
+        $outcomes = $branches->outcomes();
 
-        if (! $leaves) {
-            $this->conditions[count($this->conditions) - 1]['after'][] = $this->variables;
+        $this->variables = $this->mergeVariables(
+            $isComplete ? $outcomes : [$branches->before, ...$outcomes],
+            $branches->before,
+        );
+    }
+
+    /**
+     * A closure only sees the variables it uses, an arrow function all but
+     * those its parameters hide.
+     */
+    protected function enterFunction(FunctionLike $node): void
+    {
+        $this->outerVariables[] = $this->variables;
+
+        $this->variables = match (true) {
+            $node instanceof ArrowFunction => array_diff_key($this->variables, array_flip($this->variableNames($node->params))),
+            $node instanceof Closure => array_intersect_key($this->variables, array_flip($this->variableNames($node->uses))),
+            default => [],
+        };
+    }
+
+    /**
+     * What it assigns stays inside, except for `use (&$filters)`.
+     */
+    protected function leaveFunction(FunctionLike $node): void
+    {
+        $outer = array_pop($this->outerVariables);
+
+        // Not entered: a visitor can skip functions.
+        if ($outer === null) {
+            return;
         }
+
+        $shared = $node instanceof Closure ? $this->variableNames(array_filter($node->uses, fn (ClosureUse $use) => $use->byRef)) : [];
+
+        $this->variables = array_merge($outer, array_intersect_key($this->variables, array_flip($shared)));
+    }
+
+    /**
+     * @param  array<Param|ClosureUse>  $nodes
+     * @return list<string>
+     */
+    protected function variableNames(array $nodes): array
+    {
+        $names = array_map(fn (Param|ClosureUse $node) => $node->var instanceof Variable ? $node->var->name : null, $nodes);
+
+        return array_values(array_filter($names, 'is_string'));
+    }
+
+    protected function hasDefault(Switch_ $node): bool
+    {
+        return array_filter($node->cases, fn (Case_ $case) => $case->cond === null) !== [];
     }
 
     /**
@@ -168,6 +222,23 @@ trait TracksVariables
 
         if ($target instanceof Variable && is_string($target->name)) {
             $this->variables[$target->name] = [$value, $this->variables];
+        }
+    }
+
+    /**
+     * array_push($filters, 'x') adds to what the variable holds.
+     */
+    protected function rememberPush(FuncCall $node): void
+    {
+        $arguments = array_filter($node->args, fn (Node $arg) => $arg instanceof Arg);
+        $target = ($arguments[0] ?? null)?->value;
+
+        if ($node->name instanceof Name && $node->name->toLowerString() === 'array_push'
+            && $target instanceof Variable && is_string($target->name)) {
+            $this->variables[$target->name] = [
+                new Array_(array_map(fn (Arg $arg) => new ArrayItem($arg->value, null, false, $arg->getAttributes()), array_values($arguments))),
+                $this->variables,
+            ];
         }
     }
 }

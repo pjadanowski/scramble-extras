@@ -214,18 +214,9 @@ class SchemaAttributeApplierTest extends TestCase
     }
 
     #[Test]
-    public function nullable_marks_type_nullable(): void
+    public function nullable_does_not_allow_null_on_a_type_without_it(): void
     {
-        $analysis = $this->analyze('explicitlyNullable', new StringType);
-        $array = $analysis->type->toArray();
-        $type = $array['type'] ?? null;
-
-        $this->assertTrue(
-            $type === 'null'
-            || (is_array($type) && in_array('null', $type, true))
-            || ($array['nullable'] ?? false) === true,
-            'Expected the type to be marked nullable.',
-        );
+        $this->assertSame('string', $this->analyze('explicitlyNullable', new StringType)->type->toArray()['type']);
     }
 
     #[Test]

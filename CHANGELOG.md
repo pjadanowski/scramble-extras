@@ -21,12 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`$this->sorts`) are read.
 - A `@property` tag on a `Data` class gives a property its type and
   description, as it does for laravel-data.
-
 - The field `#[Confirmed]` (or a `confirmed` rule) compares with, such as
   `password_confirmation`, is part of the request: without it the request is
   rejected.
 - `#[Min]`, `#[Max]` and `#[Size]` on a map are described as its number of
   entries.
+- The rules() of `Data` nested in a request are documented, not only those of
+  the outermost class.
+- Required lists have `minItems: 1`: to Laravel's `required`, an empty list is
+  a missing one. Collections of `Data` and `#[Present]` lists can be empty.
+- Query builder lists changed in a `switch` or with `array_push()` are read.
 
 ### Changed
 - The large internal classes are split into smaller ones. Protected methods of
@@ -39,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected valid values such as `Łódź`.
 
 ### Fixed
+- **Attributes replaced by rules()**: laravel-data ignores the validation
+  attributes of a property that rules() has a key for (unless the class has
+  `#[MergeValidationRules]`), but they were documented. The same goes for
+  `#[WithoutValidation]`.
+- A property `required` in rules() no longer allows `null` or shows a default.
+- `#[Nullable]` on a type that doesn't allow null documented `null`, which is
+  rejected.
+- `#[Enum]` with an int-backed enum on a `string` property lists strings.
+- A variable assigned inside a closure no longer replaces the query builder
+  list of the same name outside it.
 - **A digit count too big for an integer** (`#[MaxDigits(19)]`,
   `#[Digits(26)]` on an `int`) removed the whole request body from the
   document.

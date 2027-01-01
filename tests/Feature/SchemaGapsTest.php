@@ -97,7 +97,7 @@ class SchemaGapsTest extends TestCase
     {
         $string = ['type' => 'string'];
 
-        yield 'in on an array' => ['tags', ['type' => 'array', 'items' => $string + ['enum' => ['a', 'b']]]];
+        yield 'in on an array' => ['tags', ['type' => 'array', 'minItems' => 1, 'items' => $string + ['enum' => ['a', 'b']]]];
         yield 'numbers in a string' => ['level', $string + ['enum' => ['1', '2']]];
         yield 'escaped literals' => ['code', $string + ['pattern' => '^(ORD-|#x|a\\.b)']];
         yield 'needless regex escapes' => ['postcode', $string + ['pattern' => '^\\d{2}-[\\d\\-@]+$']];
@@ -105,7 +105,7 @@ class SchemaGapsTest extends TestCase
         yield 'password' => ['password', $string + ['format' => 'password', 'minLength' => 10, 'description' => 'Must contain: numbers.']];
         yield 'default password length' => ['defaultPassword', $string + ['format' => 'password', 'minLength' => 12]];
         yield 'longer than' => ['longer', $string + ['minLength' => 4]];
-        yield 'fewer than' => ['fewer', ['type' => 'array', 'items' => $string, 'maxItems' => 2]];
+        yield 'fewer than' => ['fewer', ['type' => 'array', 'minItems' => 1, 'items' => $string, 'maxItems' => 2]];
     }
 
     public function test_present_is_required(): void

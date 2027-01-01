@@ -65,7 +65,8 @@ abstract class LocalValuesVisitor extends NodeVisitorAbstract
     public function beforeTraverse(array $nodes)
     {
         $this->variables = [];
-        $this->conditions = [];
+        $this->branches = [];
+        $this->outerVariables = [];
 
         return null;
     }

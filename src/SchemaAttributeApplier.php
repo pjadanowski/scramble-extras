@@ -18,8 +18,7 @@ use Spatie\LaravelData\Attributes\Validation as V;
 /**
  * Translates every spatie/laravel-data validation attribute into one of:
  *  - an OpenAPI schema field (format, pattern, enum, minLength/maxLength,
- *    minimum/maximum, exclusiveMinimum/Maximum, multipleOf, contentMediaType,
- *    nullable),
+ *    minimum/maximum, exclusiveMinimum/Maximum, multipleOf, contentMediaType),
  *  - a `required[]` override (`#[Required]` forces required, `#[Sometimes]`
  *    forces non-required),
  *  - or a constraint note appended to the property description (for things
@@ -56,7 +55,7 @@ class SchemaAttributeApplier
     }
 
     /**
-     * @param  list<class-string>  $except  attributes to leave out
+     * @param  list<class-string>  $except  attributes to leave out, with their subclasses
      */
     public function analyze(ReflectionProperty $property, OpenApiType $type, array $except = []): AttributeAnalysis
     {
@@ -65,7 +64,7 @@ class SchemaAttributeApplier
 
         $attributes = array_filter(
             $property->getAttributes(),
-            fn (ReflectionAttribute $attribute) => ! in_array($attribute->getName(), $except, true),
+            fn (ReflectionAttribute $attribute) => array_filter($except, fn (string $class) => is_a($attribute->getName(), $class, true)) === [],
         );
 
         // Stable: attributes keep their order within both groups.
@@ -176,8 +175,8 @@ class SchemaAttributeApplier
             V\Sometimes::class => $a->forceRequired = false,
             V\Present::class => $this->applyPresent($a),
 
-            // Misc
-            V\Nullable::class => $a->type->nullable(true),
+            // No V\Nullable: on a type that doesn't allow null, laravel-data
+            // still requires a value.
             default => $a->addNote(RuleDescriptions::describe($attribute->getName(), $args)),
         };
     }
@@ -273,7 +272,7 @@ class SchemaAttributeApplier
     }
 
     /**
-     * Laravel's `in` compares loosely, but a JSON Schema enum doesn't: 1 is
+     * Laravel compares loosely, but a JSON Schema enum doesn't: 1 is
      * never valid for `type: string`.
      */
     protected function enumValue(OpenApiType $type, mixed $value): mixed
@@ -300,7 +299,7 @@ class SchemaAttributeApplier
                 && (! is_array($except) || ! in_array($case, $except, true)),
         );
 
-        $a->type->enum(array_values(array_map(fn (\BackedEnum $case) => $case->value, $cases)));
+        $a->type->enum(array_values(array_map(fn (\BackedEnum $case) => $this->enumValue($a->type, $case->value), $cases)));
     }
 
     protected function applyContentMedia(AttributeAnalysis $a, string $mediaType): void

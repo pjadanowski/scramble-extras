@@ -6,7 +6,6 @@ use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Illuminate\Support\Arr;
 use ReflectionProperty;
-use Spatie\LaravelData\Attributes\Validation\DateFormat;
 use Spatie\LaravelData\Attributes\WithCast;
 use Spatie\LaravelData\Attributes\WithCastAndTransformer;
 use Spatie\LaravelData\Attributes\WithTransformer;
@@ -24,12 +23,11 @@ class PropertyDateFormat
      * #[WithTransformer] / #[WithCast] or else config('data.date_format').
      * Output uses one format (the first); input accepts any of them. Only
      * applies to properties Scramble typed as date-time (DateTimeInterface)
-     * and not to custom transformers/casts, whose output we can't know. On
-     * input, a #[DateFormat] validation attribute already said it.
+     * and not to custom transformers/casts, whose output we can't know.
      */
     public function apply(ReflectionProperty $property, AttributeAnalysis $analysis, bool $input): void
     {
-        if (! self::isDate($analysis->type) || ($input && $property->getAttributes(DateFormat::class) !== [])) {
+        if (! self::isDate($analysis->type)) {
             return;
         }
 

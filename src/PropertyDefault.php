@@ -6,6 +6,7 @@ use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use ReflectionProperty;
 use Spatie\LaravelData\Support\DataConfig;
+use Spatie\LaravelData\Support\DataProperty;
 
 /**
  * The default value of a Data property.
@@ -22,7 +23,7 @@ class PropertyDefault
             return;
         }
 
-        $definition = app(DataConfig::class)->getDataClass($property->class)->properties->get($property->getName());
+        $definition = $this->definition($property);
         $default = $definition?->hasDefaultValue ? $this->jsonValue($definition->defaultValue) : null;
 
         // An empty PHP array would be a JSON list, not an object.
@@ -35,22 +36,12 @@ class PropertyDefault
 
     public function exists(ReflectionProperty $property): bool
     {
-        if (! $property->isPromoted()) {
-            return $property->hasDefaultValue();
-        }
+        return $this->definition($property)->hasDefaultValue ?? false;
+    }
 
-        $constructor = $property->getDeclaringClass()->getConstructor();
-        if (! $constructor) {
-            return false;
-        }
-
-        foreach ($constructor->getParameters() as $param) {
-            if ($param->getName() === $property->getName()) {
-                return $param->isDefaultValueAvailable() || $param->isOptional();
-            }
-        }
-
-        return false;
+    protected function definition(ReflectionProperty $property): ?DataProperty
+    {
+        return app(DataConfig::class)->getDataClass($property->class)->properties->get($property->getName());
     }
 
     /**

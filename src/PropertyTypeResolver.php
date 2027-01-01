@@ -73,7 +73,7 @@ class PropertyTypeResolver
 
     public function isNullable(ReflectionProperty $property): bool
     {
-        return $property->getType()?->allowsNull() ?? false;
+        return $property->getType()?->allowsNull() ?? true;
     }
 
     /**
@@ -244,9 +244,9 @@ class PropertyTypeResolver
      */
     protected function bypassTransformCacheForInput(ScrambleType $type): ScrambleType
     {
-        if (LaravelDataReflector::isBuildingInput()) {
+        if (InputBuild::isActive()) {
             foreach ($this->objectTypesIn($type) as $objectType) {
-                $objectType->setAttribute(LaravelDataReflector::INPUT_ATTRIBUTE, true);
+                $objectType->setAttribute(InputBuild::ATTRIBUTE, true);
             }
         }
 

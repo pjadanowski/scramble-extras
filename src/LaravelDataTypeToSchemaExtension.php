@@ -43,7 +43,7 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
         /** @var ObjectType $type */
         return $this->reflector()->buildSchema(
             $type->name,
-            input: LaravelDataReflector::shouldInlineAsInput($type),
+            input: InputBuild::shouldInline($type),
         );
     }
 
@@ -53,7 +53,7 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
      */
     public function reference(ObjectType $type): ?Reference
     {
-        if (LaravelDataReflector::shouldInlineAsInput($type)) {
+        if (InputBuild::shouldInline($type)) {
             return null;
         }
 
@@ -79,6 +79,6 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
 
     protected function reflector(): LaravelDataReflector
     {
-        return new LaravelDataReflector($this->openApiTransformer, $this->components);
+        return new LaravelDataReflector($this->openApiTransformer);
     }
 }

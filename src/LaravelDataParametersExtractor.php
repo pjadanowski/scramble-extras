@@ -3,7 +3,6 @@
 namespace PawelJadanowski\ScrambleExtras;
 
 use Dedoc\Scramble\Support\Generator\Parameter;
-use Dedoc\Scramble\Support\Generator\Reference;
 use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
@@ -82,28 +81,23 @@ class LaravelDataParametersExtractor implements ParameterExtractor
 
     protected function buildResult(string $dataClass, RouteInfo $routeInfo): ParametersExtractionResult
     {
-        $reflector = new LaravelDataReflector(
-            $this->openApiTransformer,
-            $this->openApiTransformer->getComponents(),
-            $routeInfo->route->parameterNames(),
+        $schema = InputBuild::forRoute(
+            $routeInfo,
+            fn () => (new LaravelDataReflector($this->openApiTransformer))->buildSchema($dataClass, input: true),
         );
-
-        $schema = $reflector->buildSchema($dataClass, input: true);
-        (new DataRulesSchemaMerger($this->openApiTransformer))->merge($schema, $dataClass, $routeInfo);
-        $httpMethod = $this->httpMethod($routeInfo);
 
         // Without a request body, laravel-data fills the Data object from the
         // query string, so each property is its own query parameter - with
         // the bracket names PHP needs to parse nested values.
-        if (in_array(strtolower($httpMethod), self::METHODS_WITHOUT_BODY, true)) {
+        if (in_array(strtolower($this->httpMethod($routeInfo)), self::METHODS_WITHOUT_BODY, true)) {
             return new ParametersExtractionResult(
-                parameters: $this->queryParameters($this->flattenToBracketNames($schema)),
+                parameters: $this->queryParameters(BracketNames::flatten($schema)),
                 schemaName: null,
             );
         }
 
         if ($this->containsFile($schema)) {
-            $schema = $this->flattenToBracketNames($schema);
+            $schema = BracketNames::flatten($schema);
         }
 
         $body = (new Parameter('*', 'body'))
@@ -143,55 +137,6 @@ class LaravelDataParametersExtractor implements ParameterExtractor
         }
 
         return false;
-    }
-
-    /**
-     * A multipart body carries flat form fields and a query string flat
-     * parameters, so nested values take the bracket keys PHP parses back into arrays: `address[city]` for an
-     * object's fields and `tags[]` for a list of scalars or files. A nested
-     * field is required only when every object above it is. Lists of
-     * objects keep their schema: their keys need an index.
-     */
-    protected function flattenToBracketNames(OpenApiObjectType $schema): OpenApiObjectType
-    {
-        $flat = new OpenApiObjectType;
-        $required = [];
-
-        $this->flattenInto($flat, $required, $schema, '', true);
-
-        $flat->setRequired($required);
-        if ($schema->description !== '') {
-            $flat->setDescription($schema->description);
-        }
-
-        return $flat;
-    }
-
-    /**
-     * @param  string[]  $required
-     */
-    protected function flattenInto(OpenApiObjectType $flat, array &$required, OpenApiObjectType $schema, string $prefix, bool $parentRequired): void
-    {
-        foreach ($schema->properties as $name => $type) {
-            $key = $prefix === '' ? $name : "{$prefix}[{$name}]";
-            $isRequired = $parentRequired && in_array($name, $schema->required, true);
-
-            if ($type instanceof OpenApiObjectType && $type->properties !== []) {
-                $this->flattenInto($flat, $required, $type, $key, $isRequired);
-
-                continue;
-            }
-
-            if ($type instanceof OpenApiArrayType && ! $type->items instanceof OpenApiObjectType && ! $type->items instanceof Reference) {
-                $key .= '[]';
-            }
-
-            $flat->addProperty($key, $type);
-
-            if ($isRequired) {
-                $required[] = $key;
-            }
-        }
     }
 
     /**

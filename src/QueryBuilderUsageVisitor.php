@@ -2,17 +2,14 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
-use Illuminate\Database\Eloquent\Model;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
-use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use Spatie\QueryBuilder\AllowedInclude;
-use Spatie\QueryBuilder\AllowedSort;
 use Spatie\QueryBuilder\QueryBuilder;
 
 /**
@@ -35,6 +32,8 @@ use Spatie\QueryBuilder\QueryBuilder;
 class QueryBuilderUsageVisitor extends LocalValuesVisitor
 {
     use ReadsFilterEntries;
+    use ReadsModelClass;
+    use ReadsSorts;
 
     public bool $found = false;
 
@@ -59,7 +58,7 @@ class QueryBuilderUsageVisitor extends LocalValuesVisitor
     /**
      * Every include as declared, with how it was declared - the query
      * builder expands a string and AllowedInclude::relationship() into more
-     * includes (see QueryBuilderOperationExtension::expandIncludes()).
+     * includes (see IncludeNames).
      *
      * @var array<int, array{name: string, kind: 'string'|'relationship'|'builder'}>
      */
@@ -187,19 +186,6 @@ class QueryBuilderUsageVisitor extends LocalValuesVisitor
         }
     }
 
-    protected function addSorts(MethodCall $node): void
-    {
-        foreach ($this->listItems($node) as [$expr, , $scope]) {
-            $name = $this->stringValue($expr, $scope)
-                ?? $this->builderCall($expr, AllowedSort::class, 'AllowedSort', $scope)['name'] ?? null;
-
-            if ($name !== null) {
-                // The query builder ignores a leading "-" here.
-                $this->sorts = $this->append($this->sorts, ltrim($name, '-'));
-            }
-        }
-    }
-
     /**
      * Each include is also recorded in $includeEntries with how it was
      * declared.
@@ -232,51 +218,6 @@ class QueryBuilderUsageVisitor extends LocalValuesVisitor
                 $this->fields = $this->append($this->fields, $name);
             }
         }
-    }
-
-    /**
-     * Every default sort, as the `sort` parameter would spell it: `-name,id`.
-     */
-    protected function defaultSortValue(MethodCall $node): ?string
-    {
-        $sorts = [];
-
-        // Only one branch of a condition can be the default.
-        foreach ($this->listItems($node, branches: false) as [$expr, , $scope]) {
-            $name = $this->stringValue($expr, $scope);
-
-            if ($name === null) {
-                $name = $this->builderCall($expr, AllowedSort::class, 'AllowedSort', $scope)['name'] ?? null;
-
-                if ($name !== null && $this->sortsDescending($expr)) {
-                    $name = '-'.ltrim($name, '-');
-                }
-            }
-
-            if ($name !== null) {
-                $sorts[] = $name;
-            }
-        }
-
-        return $sorts === [] ? null : implode(',', $sorts);
-    }
-
-    /**
-     * Whether the chain has ->defaultDirection(SortDirection::Descending)
-     * (DESCENDING in query builder 6).
-     */
-    protected function sortsDescending(Node $expr): bool
-    {
-        for (; $expr instanceof MethodCall; $expr = $expr->var) {
-            $direction = $this->argument($expr, 0, 'defaultDirection');
-
-            if ($expr->name instanceof Identifier && $expr->name->name === 'defaultDirection'
-                && $direction instanceof ClassConstFetch && $direction->name instanceof Identifier) {
-                return strtolower($direction->name->name) === 'descending';
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -342,61 +283,5 @@ class QueryBuilderUsageVisitor extends LocalValuesVisitor
         return $resolved === $fqcn
             || $resolved === $shortName
             || ($resolved !== '' && class_exists($resolved) && is_a($resolved, $fqcn, true));
-    }
-
-    /**
-     * The model of `QueryBuilder::for(User::class)`, `for(User::query())`
-     * or `for(User::where(...))`, also through a variable
-     * (`$query = User::query(); $query = $query->where(...)`).
-     *
-     * @param  array<string, mixed>|null  $scope
-     */
-    protected function extractModelClass(?Node $node, ?array $scope = null): ?string
-    {
-        $scope ??= $this->variables;
-        $root = $this->chainRoot($node);
-
-        if ($root instanceof Variable) {
-            [$value, $valueScope] = $this->resolve($root, $scope);
-
-            return $value instanceof Variable ? null : $this->extractModelClass($value, $valueScope);
-        }
-
-        if ($root instanceof AlternativeValues) {
-            foreach ($root->items as [$item, , $itemScope]) {
-                $class = $this->extractModelClass($item, $itemScope);
-                if ($class !== null) {
-                    return $class;
-                }
-            }
-
-            return null;
-        }
-
-        $class = $this->extractClassConst($node);
-        if ($class !== null) {
-            return $class;
-        }
-
-        // User::query() / User::where(...)->...: only a model is a model.
-        if ($root instanceof StaticCall && $root->class instanceof Node\Name) {
-            $class = $this->resolveClassName($root->class);
-
-            return class_exists($class) && is_subclass_of($class, Model::class) ? $class : null;
-        }
-
-        return null;
-    }
-
-    protected function extractClassConst(?Node $node): ?string
-    {
-        if (! $node instanceof ClassConstFetch) {
-            return null;
-        }
-        if (! ($node->name instanceof Identifier && $node->name->name === 'class')) {
-            return null;
-        }
-
-        return $this->resolveClassName($node->class) ?: null;
     }
 }
