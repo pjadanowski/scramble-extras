@@ -26,6 +26,11 @@ class ResponseShape
     /** @var array<string, Type> */
     public array $additional = [];
 
+    /**
+     * Whether the values added to the Data are documented elsewhere.
+     */
+    private bool $isBare = false;
+
     public static function of(Type $type): self
     {
         return $type->getAttribute(self::ATTRIBUTE) ?? new self;
@@ -33,7 +38,7 @@ class ResponseShape
 
     public function isEmpty(): bool
     {
-        return $this->partials === [] && $this->additional === [];
+        return $this->partials === [] && $this->additional === [] && ! $this->isBare;
     }
 
     /**
@@ -73,12 +78,26 @@ class ResponseShape
         return $shape;
     }
 
-    public function withoutAdditional(): self
+    /**
+     * The shape of what is inside a wrap key: added values are next to it.
+     */
+    public function withoutAdditional(string $dataClass): self
     {
         $shape = clone $this;
         $shape->additional = [];
+        $shape->isBare = AdditionalValues::of($dataClass) !== [];
 
         return $shape;
+    }
+
+    /**
+     * Everything added to a Data of this class.
+     *
+     * @return array<string, Type>
+     */
+    public function valuesAddedTo(string $dataClass): array
+    {
+        return $this->isBare ? [] : [...AdditionalValues::of($dataClass), ...$this->additional];
     }
 
     public function hides(string $property): bool

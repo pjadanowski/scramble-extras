@@ -7,6 +7,7 @@ use Dedoc\Scramble\Support\Generator\Types\IntegerType;
 use Dedoc\Scramble\Support\Generator\Types\StringType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use PawelJadanowski\ScrambleExtras\AttributeAnalysis;
+use PawelJadanowski\ScrambleExtras\PhpDocValues;
 use PawelJadanowski\ScrambleExtras\SchemaAttributeApplier;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\AttributeArgumentsData;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -97,7 +98,7 @@ class AttributeArgumentsTest extends TestCase
 
     private function withPhpDocValues(string $property, OpenApiType $type): OpenApiType
     {
-        (new SchemaAttributeApplier)->applyExamplesFromPhpDoc(new ReflectionProperty(AttributeArgumentsData::class, $property), $type);
+        (new PhpDocValues)->apply(new ReflectionProperty(AttributeArgumentsData::class, $property), $type);
 
         return $type;
     }

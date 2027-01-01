@@ -2,6 +2,8 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
+use Dedoc\Scramble\Support\Generator\Combined\AnyOf;
+use Dedoc\Scramble\Support\Generator\Types\ArrayType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Generator\Types\UnknownType;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
@@ -76,16 +78,38 @@ abstract class DataProperties
     protected function documented(ReflectionProperty $property, AttributeAnalysis $analysis): OpenApiType
     {
         $this->applyDeprecation($property, $analysis);
-        $this->applier->applyExamplesFromPhpDoc($property, $analysis->type);
+        (new PhpDocValues)->apply($property, $analysis->type);
 
         $description = trim(implode(' ', [$this->phpDoc->description($property), ...$analysis->notes]));
         if ($description !== '') {
             $analysis->type->setDescription($description);
         }
 
+        $this->openLists($analysis->type);
+
         return $this->isAnything($analysis->type)
             ? (new AnyType)->addProperties($analysis->type)
             : $analysis->type;
+    }
+
+    /**
+     * A list nothing is known about holds anything. Scramble fills in strings.
+     */
+    protected function openLists(OpenApiType $type): void
+    {
+        if ($type instanceof AnyOf) {
+            array_map($this->openLists(...), $type->items);
+        }
+
+        if (! $type instanceof ArrayType || ! $type->items instanceof OpenApiType) {
+            return;
+        }
+
+        if ($type->items->getAttribute('missing') === true && $type->items->enum === [] && $type->prefixItems === []) {
+            $type->setItems(new AnyType);
+        } else {
+            $this->openLists($type->items);
+        }
     }
 
     /**

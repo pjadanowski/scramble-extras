@@ -8,8 +8,8 @@ use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use Dedoc\Scramble\Support\Generator\TypeTransformer;
-use Dedoc\Scramble\Support\Type\FunctionLikeType;
 use Dedoc\Scramble\Support\Type\ObjectType;
+use Dedoc\Scramble\Support\Type\Type;
 use Spatie\LaravelData\Support\DataConfig;
 
 /**
@@ -39,16 +39,18 @@ class ShapedSchemas
             }
         }
 
-        return $this->addAdditional($object, $shape);
+        return $this->addValues($object, $shape->valuesAddedTo($dataClass));
     }
 
     /**
      * laravel-data adds them next to the properties, or next to the wrap key.
+     *
+     * @param  array<string, Type>  $values
      */
-    public function addAdditional(OpenApiObjectType $object, ResponseShape $shape): OpenApiObjectType
+    public function addValues(OpenApiObjectType $object, array $values): OpenApiObjectType
     {
-        foreach ($shape->additional as $name => $value) {
-            $object->addProperty($name, $this->openApiTransformer->transform($value instanceof FunctionLikeType ? $value->getReturnType() : $value));
+        foreach ($values as $name => $value) {
+            $object->addProperty($name, $this->openApiTransformer->transform($value));
 
             if (! in_array($name, $object->required, true)) {
                 $object->addRequired([$name]);

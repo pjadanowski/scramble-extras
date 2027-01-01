@@ -9,6 +9,7 @@ use Dedoc\Scramble\Support\Generator\Types\Type as OpenApiType;
 use PawelJadanowski\ScrambleExtras\AttributeAnalysis;
 use PawelJadanowski\ScrambleExtras\ConstrainedNumberType;
 use PawelJadanowski\ScrambleExtras\PatternedStringType;
+use PawelJadanowski\ScrambleExtras\PhpDocValues;
 use PawelJadanowski\ScrambleExtras\SchemaAttributeApplier;
 use PawelJadanowski\ScrambleExtras\Tests\Fixtures\ValidationFixtures;
 use PHPUnit\Framework\Attributes\Test;
@@ -234,7 +235,7 @@ class SchemaAttributeApplierTest extends TestCase
         $reflection = new ReflectionProperty(\PawelJadanowski\ScrambleExtras\Tests\Fixtures\UserData::class, 'name');
         $type = new StringType;
 
-        (new SchemaAttributeApplier)->applyExamplesFromPhpDoc($reflection, $type);
+        (new PhpDocValues)->apply($reflection, $type);
 
         // Type::example() is a scalar `example` key on dedoc/scramble 0.13.0
         // (this package's floor version), but got deprecated somewhere before
@@ -333,7 +334,7 @@ class SchemaAttributeApplierTest extends TestCase
         $applier = new SchemaAttributeApplier;
 
         $analysis = $applier->analyze($property, new IntegerType);
-        $applier->applyExamplesFromPhpDoc($property, $analysis->type);
+        (new PhpDocValues)->apply($property, $analysis->type);
 
         $array = $analysis->type->toArray();
         $this->assertSame('integer', $array['type']);

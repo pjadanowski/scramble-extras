@@ -72,7 +72,7 @@ class EveryRuleTest extends TestCase
             ['requiredWithAll', $note('Required when all present: other, list.'), 'a', ''],
             ['requiredWithout', $note('Required without: none, other.'), 'a', ''],
             ['requiredWithoutAll', $note('Required when none present: none, nobody.'), 'a', ''],
-            ['arrayKeys', ['type' => ['array', 'null'], 'items' => ['type' => 'string'], 'description' => 'Must contain keys: a, b.'], ['a' => 1, 'b' => 2], ['a' => 1]],
+            ['arrayKeys', ['type' => ['array', 'null'], 'items' => (object) [], 'description' => 'Must contain keys: a, b.'], ['a' => 1, 'b' => 2], ['a' => 1]],
             ['mimes', $note('Allowed file extensions: txt, csv.', ['type' => ['string', 'null'], 'format' => 'binary', 'contentMediaType' => 'application/octet-stream']), 'a.txt', 'a.png'],
             ['mimeTypes', $note('Allowed mime types: text/plain.', ['type' => ['string', 'null'], 'format' => 'binary', 'contentMediaType' => 'application/octet-stream']), 'a.txt', 'a.png'],
         ];

@@ -87,7 +87,8 @@ class SchemaGapsTest extends TestCase
         ksort($expected);
         ksort($actual);
 
-        $this->assertSame($expected, $actual);
+        // As JSON: an empty schema is an object.
+        $this->assertSame(json_encode($expected), json_encode($actual));
     }
 
     /**
@@ -105,7 +106,7 @@ class SchemaGapsTest extends TestCase
         yield 'password' => ['password', $string + ['format' => 'password', 'minLength' => 10, 'description' => 'Must contain: numbers.']];
         yield 'default password length' => ['defaultPassword', $string + ['format' => 'password', 'minLength' => 12]];
         yield 'longer than' => ['longer', $string + ['minLength' => 4]];
-        yield 'fewer than' => ['fewer', ['type' => 'array', 'minItems' => 1, 'items' => $string, 'maxItems' => 2]];
+        yield 'fewer than' => ['fewer', ['type' => 'array', 'minItems' => 1, 'items' => (object) [], 'maxItems' => 2]];
     }
 
     public function test_present_is_required(): void

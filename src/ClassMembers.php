@@ -56,7 +56,6 @@ class ClassMembers
     /**
      * The strings of a value as AST, so they are read like inline ones. Of
      * other values, only the keys are kept.
-     *
      */
     public static function literal(mixed $value): Expr
     {

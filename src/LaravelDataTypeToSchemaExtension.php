@@ -44,6 +44,14 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
         /** @var ObjectType $type */
         $shape = ResponseShape::of($type);
 
+        if (PolymorphicData::variants($type->name) !== []) {
+            $schemas = new PolymorphicSchemas($this->openApiTransformer);
+
+            return InputBuild::shouldInline($type)
+                ? $schemas->input($type->name)
+                : InputBuild::suspended(fn () => $schemas->output($type->name, $shape));
+        }
+
         if (! $shape->isEmpty() && ! InputBuild::shouldInline($type)) {
             return InputBuild::suspended(fn () => (new ShapedSchemas($this->openApiTransformer))->build($type->name, $shape));
         }
@@ -80,11 +88,11 @@ class LaravelDataTypeToSchemaExtension extends TypeToSchemaExtension
         /** @var ObjectType $type */
         $wrapKey = ResponseWrapping::keyFor($type);
         $shape = ResponseShape::of($type);
-        $schema = $this->openApiTransformer->transform($wrapKey === null ? $type : $shape->withoutAdditional()->on($type));
+        $schema = $this->openApiTransformer->transform($wrapKey === null ? $type : $shape->withoutAdditional($type->name)->on($type));
         $body = ResponseWrapping::wrap($wrapKey, $schema);
 
         if ($wrapKey !== null && $body instanceof OpenApiObjectType) {
-            (new ShapedSchemas($this->openApiTransformer))->addAdditional($body, $shape);
+            (new ShapedSchemas($this->openApiTransformer))->addValues($body, $shape->valuesAddedTo($type->name));
         }
 
         return Response::make(200)

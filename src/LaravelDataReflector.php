@@ -40,6 +40,10 @@ class LaravelDataReflector
                 $this->addProperty($object, [$info['name']], $info['type'], $info['required']);
             }
 
+            foreach (AdditionalValues::of($dataClass) as $name => $value) {
+                $this->addProperty($object, [$name], $properties->schemas->transform($value), required: true);
+            }
+
             return [$object, $properties->schemas->referencedClasses];
         });
     }

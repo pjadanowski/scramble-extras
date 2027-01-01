@@ -2,6 +2,7 @@
 
 namespace PawelJadanowski\ScrambleExtras;
 
+use Dedoc\Scramble\Support\Generator\Combined\AnyOf;
 use Dedoc\Scramble\Support\Generator\Parameter;
 use Dedoc\Scramble\Support\Generator\Schema;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
@@ -74,7 +75,7 @@ class LaravelDataParametersExtractor implements ParameterExtractor
             return null;
         }
 
-        return (new ReflectionClass($className))->isInstantiable()
+        return (new ReflectionClass($className))->isInstantiable() || PolymorphicData::variants($className) !== []
             ? $className
             : null;
     }
@@ -83,7 +84,9 @@ class LaravelDataParametersExtractor implements ParameterExtractor
     {
         $schema = InputBuild::forRoute(
             $routeInfo,
-            fn () => (new LaravelDataReflector($this->openApiTransformer))->buildSchema($dataClass, input: true),
+            fn () => PolymorphicData::variants($dataClass) === []
+                ? (new LaravelDataReflector($this->openApiTransformer))->buildSchema($dataClass, input: true)
+                : (new PolymorphicSchemas($this->openApiTransformer))->input($dataClass),
         );
 
         // Without a request body, laravel-data fills the Data object from the
@@ -91,13 +94,13 @@ class LaravelDataParametersExtractor implements ParameterExtractor
         // the bracket names PHP needs to parse nested values.
         if (in_array(strtolower($this->httpMethod($routeInfo)), self::METHODS_WITHOUT_BODY, true)) {
             return new ParametersExtractionResult(
-                parameters: $this->queryParameters(BracketNames::flatten($schema)),
+                parameters: $this->queryParameters($this->flatten($schema)),
                 schemaName: null,
             );
         }
 
         if ($this->containsFile($schema)) {
-            $schema = BracketNames::flatten($schema);
+            $schema = $this->flatten($schema);
         }
 
         $body = (new Parameter('*', 'body'))
@@ -118,8 +121,17 @@ class LaravelDataParametersExtractor implements ParameterExtractor
         );
     }
 
+    protected function flatten(OpenApiType $schema): OpenApiObjectType
+    {
+        return BracketNames::flatten($schema instanceof AnyOf ? PolymorphicSchemas::merge($schema) : $schema);
+    }
+
     protected function containsFile(OpenApiType $type): bool
     {
+        if ($type instanceof AnyOf) {
+            return array_filter($type->items, $this->containsFile(...)) !== [];
+        }
+
         if ($type instanceof OpenApiStringType && $type->format === 'binary') {
             return true;
         }

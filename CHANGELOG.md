@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Polymorphic `Data`** (an abstract class with `#[PropertyForMorph]` and
+  `morph()`) is documented as any of its classes: with a discriminator in
+  responses (Scramble versions that support it), and with the value that leads
+  to each class in requests. The classes are found by calling `morph()` with the
+  cases of the enum, or the strings written in it.
+- The values a `with()` method adds to a `Data` are part of its responses.
 - **`->only()`, `->except()`** (and their `Permanently` and `When` forms) on a
   returned `Data` or collection are documented: the response has a schema with
   the properties that are left, nested ones (`only('artist.name')`) included.
@@ -55,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected valid values such as `Łódź`.
 
 ### Fixed
+- An `array` that doesn't say what it holds is a list of anything; it was
+  documented as a list of strings.
 - Two returned `Data` of the same class with another `->wrap()` are both
   documented, not only the last one (with Scramble versions that compare more
   than the class).

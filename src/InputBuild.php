@@ -107,7 +107,18 @@ class InputBuild
     {
         return self::isActive()
             && $type->getAttribute(self::ATTRIBUTE) === true
-            && ! in_array($type->name, self::$stack, true);
+            && ! in_array($type->name, self::$stack, true)
+            && ! self::isBuildingVariantOf($type->name);
+    }
+
+    /**
+     * A PolymorphicData inside one of its own classes would recurse forever
+     * too.
+     */
+    private static function isBuildingVariantOf(string $class): bool
+    {
+        return array_filter(self::$stack, fn (string $built) => is_subclass_of($built, $class)) !== []
+            && PolymorphicData::variants($class) !== [];
     }
 
     /**

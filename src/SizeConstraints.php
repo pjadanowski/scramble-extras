@@ -248,4 +248,30 @@ class SizeConstraints
 
         return is_int($next) ? $next - 1 : null;
     }
+
+    /**
+     * The minimum length is 12 unless given. It is unknown when the rule comes
+     * from elsewhere (`default: true`, a `rule` object, a reference).
+     *
+     * @param  array<int, mixed>  $args
+     */
+    public function password(AttributeAnalysis $a, array $args): void
+    {
+        $a->type->format('password');
+
+        if (($args[7] ?? false) === false && ($args[8] ?? null) === null) {
+            $this->min($a, $args[0] ?? 12);
+        }
+
+        $requirements = array_keys(array_filter([
+            'letters' => $args[1] ?? false,
+            'upper and lower case letters' => $args[2] ?? false,
+            'numbers' => $args[3] ?? false,
+            'symbols' => $args[4] ?? false,
+        ], fn (mixed $value) => $value === true));
+
+        if ($requirements !== []) {
+            $a->addNote('Must contain: '.implode(', ', $requirements).'.');
+        }
+    }
 }

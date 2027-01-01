@@ -4,9 +4,11 @@ namespace PawelJadanowski\ScrambleExtras;
 
 use DateTimeInterface;
 use Dedoc\Scramble\PhpDoc\PhpDocTypeHelper;
+use Dedoc\Scramble\Support\Generator\Combined\AnyOf;
 use Dedoc\Scramble\Support\Generator\Types\ArrayType as OpenApiArrayType;
 use Dedoc\Scramble\Support\Generator\Types\BooleanType as OpenApiBooleanType;
 use Dedoc\Scramble\Support\Generator\Types\IntegerType as OpenApiIntegerType;
+use Dedoc\Scramble\Support\Generator\Types\NullType as OpenApiNullType;
 use Dedoc\Scramble\Support\Generator\Types\NumberType as OpenApiNumberType;
 use Dedoc\Scramble\Support\Generator\Types\ObjectType as OpenApiObjectType;
 use Dedoc\Scramble\Support\Generator\Types\StringType as OpenApiStringType;
@@ -55,10 +57,20 @@ class PropertyTypeResolver
             );
 
         if ($this->isNullable($property)) {
-            $type->nullable(true);
+            $type instanceof AnyOf ? $this->addNull($type) : $type->nullable(true);
         }
 
         return $type;
+    }
+
+    /**
+     * Scramble's anyOf ignores nullable().
+     */
+    protected function addNull(AnyOf $type): void
+    {
+        if (array_filter($type->items, fn (OpenApiType $item) => $item instanceof OpenApiNullType) === []) {
+            $type->setItems([...$type->items, new OpenApiNullType]);
+        }
     }
 
     public function isNullable(ReflectionProperty $property): bool

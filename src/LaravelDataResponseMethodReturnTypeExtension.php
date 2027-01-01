@@ -68,13 +68,14 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
 
         // laravel-data adds these next to the wrap key.
         $shape = ResponseShape::of($instance);
-        $instance = $wrapKey === null ? clone $instance : $shape->withoutAdditional()->on($instance);
+        $added = $shape->valuesAddedTo($instance->name);
+        $instance = $wrapKey === null ? clone $instance : $shape->withoutAdditional($instance->name)->on($instance);
         $instance->setAttribute(LaravelDataPartialsParametersExtension::RESPONDED_ATTRIBUTE, true);
 
         return new Generic(JsonResponse::class, [
             $wrapKey === null ? $instance : new KeyedArrayType([
                 new ArrayItemType_($wrapKey, $instance),
-                ...array_map(fn (string $name, Type $value) => new ArrayItemType_($name, $value), array_keys($shape->additional), $shape->additional),
+                ...array_map(fn (string $name, Type $value) => new ArrayItemType_($name, $value), array_keys($added), $added),
             ]),
             $status,
             new KeyedArrayType,
@@ -145,15 +146,7 @@ class LaravelDataResponseMethodReturnTypeExtension implements MethodReturnTypeEx
 
     protected function withAdditional(ObjectType $instance, Type $additional): ObjectType
     {
-        $values = [];
-
-        foreach ($additional instanceof KeyedArrayType ? $additional->items : [] as $item) {
-            if (is_string($item->key)) {
-                $values[$item->key] = $item->value;
-            }
-        }
-
-        return ResponseShape::of($instance)->withAdditional($values)->on($instance);
+        return ResponseShape::of($instance)->withAdditional(AdditionalValues::in($additional))->on($instance);
     }
 
     protected function wrapped(ObjectType $instance, Type $key): ObjectType

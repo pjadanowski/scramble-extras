@@ -24,8 +24,6 @@ use Spatie\LaravelData\Attributes\Validation as V;
  *  - or a constraint note appended to the property description (for things
  *    OpenAPI can't express natively, like `#[Same]`, `#[Confirmed]`,
  *    `#[Exists]`, conditional Required*, etc.).
- *
- * Also reads `@example`/`@default` from the property phpdoc.
  */
 class SchemaAttributeApplier
 {
@@ -60,7 +58,7 @@ class SchemaAttributeApplier
     public function analyze(ReflectionProperty $property, OpenApiType $type, array $except = []): AttributeAnalysis
     {
         $analysis = new AttributeAnalysis($type);
-        $analysis->isFile = $this->isFileProperty($property);
+        $analysis->isFile = FileProperties::includes($property);
 
         $attributes = array_filter(
             $property->getAttributes(),
@@ -76,26 +74,6 @@ class SchemaAttributeApplier
         }
 
         return $analysis;
-    }
-
-    public function applyExamplesFromPhpDoc(ReflectionProperty $property, OpenApiType $type): void
-    {
-        $doc = (string) ($property->getDocComment() ?: '');
-        if ($doc === '') {
-            return;
-        }
-
-        $examples = array_map(fn (string $value) => $this->coerceValue($type, $value), PhpDocTags::values($doc, 'example'));
-        if (count($examples) === 1) {
-            $type->example($examples[0]);
-        } elseif ($examples !== []) {
-            $type->examples($examples);
-        }
-
-        $default = PhpDocTags::first($doc, 'default');
-        if ($default !== null) {
-            $type->default($this->coerceValue($type, $default));
-        }
     }
 
     /**
@@ -119,7 +97,7 @@ class SchemaAttributeApplier
             V\Json::class => $this->setFormat($a, 'json'),
             V\Date::class => $this->setFormat($a, 'date'),
             V\Timezone::class => $this->setFormat($a, 'timezone'),
-            V\Password::class => $this->applyPassword($a, $args),
+            V\Password::class => $this->sizes->password($a, $args),
             V\DateFormat::class => $this->applyDateFormat($a, $args),
 
             // Numeric / length bounds
@@ -187,32 +165,6 @@ class SchemaAttributeApplier
     }
 
     /**
-     * The minimum length is 12 unless given. It is unknown when the rule comes
-     * from elsewhere (`default: true`, a `rule` object, a reference).
-     *
-     * @param  array<int, mixed>  $args
-     */
-    protected function applyPassword(AttributeAnalysis $a, array $args): void
-    {
-        $this->setFormat($a, 'password');
-
-        if (($args[7] ?? false) === false && ($args[8] ?? null) === null) {
-            $this->sizes->min($a, $args[0] ?? 12);
-        }
-
-        $requirements = array_keys(array_filter([
-            'letters' => $args[1] ?? false,
-            'upper and lower case letters' => $args[2] ?? false,
-            'numbers' => $args[3] ?? false,
-            'symbols' => $args[4] ?? false,
-        ], fn (mixed $value) => $value === true));
-
-        if ($requirements !== []) {
-            $a->addNote('Must contain: '.implode(', ', $requirements).'.');
-        }
-    }
-
-    /**
      * The key has to be sent, even when its value may be null. #[Sometimes]
      * still wins, in whatever order the two are written.
      */
@@ -232,26 +184,6 @@ class SchemaAttributeApplier
         if ($note !== null) {
             $a->addNote($note);
         }
-    }
-
-    protected function isFileProperty(ReflectionProperty $property): bool
-    {
-        $type = $property->getType();
-        $types = $type instanceof \ReflectionUnionType ? $type->getTypes() : ($type ? [$type] : []);
-
-        foreach ($types as $t) {
-            if ($t instanceof \ReflectionNamedType && is_a($t->getName(), \SplFileInfo::class, true)) {
-                return true;
-            }
-        }
-
-        foreach ([V\File::class, V\Image::class, V\Mimes::class, V\MimeTypes::class, V\Dimensions::class] as $fileRule) {
-            if ($property->getAttributes($fileRule) !== []) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     protected function applyContentMedia(AttributeAnalysis $a, string $mediaType): void
@@ -290,29 +222,5 @@ class SchemaAttributeApplier
         $newType = new $targetClass;
         $newType->addProperties($a->type);
         $a->type = $newType;
-    }
-
-    /**
-     * A PHPDoc value as the property's type: `true` stays text on a string,
-     * and `["a"]` is a list on an array.
-     */
-    protected function coerceValue(OpenApiType $type, string $raw): mixed
-    {
-        if ($type instanceof OpenApiStringType) {
-            return $raw;
-        }
-        if ($type instanceof OpenApiNumberType && is_numeric($raw)) {
-            return SizeConstraints::isInteger($type) ? (int) $raw : (float) $raw;
-        }
-        if ($type instanceof OpenApiArrayType || $type instanceof OpenApiObjectType) {
-            $decoded = json_decode($raw, true);
-
-            return is_array($decoded) ? $decoded : $raw;
-        }
-        if (in_array(strtolower($raw), ['true', 'false'], true)) {
-            return strtolower($raw) === 'true';
-        }
-
-        return $raw;
     }
 }
